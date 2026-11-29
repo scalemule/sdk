@@ -305,6 +305,8 @@ export interface RequestOptions {
   retries?: number;
   /** Skip retries entirely for this request */
   skipRetry?: boolean;
+  /** Retain the API envelope's data alongside an error (for ownership/MFA challenges). Errors still require handling. */
+  preserveErrorData?: boolean;
   /** User-provided AbortSignal for cancellation */
   signal?: AbortSignal;
   /** Additional headers for this request */

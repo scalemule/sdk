@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.85 - 2026-11-29
+
+- Requests may opt into `preserveErrorData` to retain structured ownership/MFA challenge data from an API error envelope. The original error remains present, and the default behavior is unchanged. Provider setup, ownership proof and sign-in UI still belong to each application.
+
 ## 0.0.84 - 2026-11-22
 
 - **Security: every ID argument is now one encoded path segment.** All service methods pass IDs, names, keys and slugs through `pathSegment()`, which percent-encodes the value and refuses (before any network call) empty values, `.`, `..`, and values containing `/`, `\`, `%` (so `%2F`, `%2E`, `%5C` and double-encoding cannot be smuggled in), `?`, `#` or control characters. Previously most services interpolated IDs raw, so an ID such as `..%2F..%2Fauth%2Fme` (which Next.js route params arrive decoded as) let a server route that forwards a route param with the app's secret key reach any gateway path.

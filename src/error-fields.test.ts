@@ -35,6 +35,23 @@ describe('ApiError Signals context', () => {
     sm = new ScaleMule({ apiKey: 'sm_pb_test', baseUrl: 'https://api.test' });
   });
 
+  it('can retain ownership challenge data without treating the refusal as success', async () => {
+    const challenge = { challenge_id: 'opaque-challenge', email_hint: 'a***@example.com' };
+    mockFetch.mockResolvedValue(errorResponse({success:false,data:challenge,error:{code:'LINK_REQUIRED',message:'Prove ownership'}},409));
+    const result = await sm.getClient().get('/v1/auth/oauth/ledvery/callback', {preserveErrorData:true,skipRetry:true});
+    expect(result.data).toEqual(challenge);
+    expect(result.error?.code).toBe('LINK_REQUIRED');
+    expect(result.error?.status).toBe(409);
+    expect(sm.getClient().isAuthenticated()).toBe(false);
+  });
+
+  it('keeps error data hidden unless a request opts in', async () => {
+    mockFetch.mockResolvedValue(errorResponse({success:false,data:{challenge_id:'opaque'},error:{code:'LINK_REQUIRED',message:'Prove ownership'}},409));
+    const result = await sm.getClient().get('/v1/auth/oauth/ledvery/callback', {skipRetry:true});
+    expect(result.data).toBeNull();
+    expect(result.error?.code).toBe('LINK_REQUIRED');
+  });
+
   it('preserves HTTP 202 login challenges instead of returning a session', async () => {
     mockFetch.mockResolvedValue(errorResponse({ success: false, error: {
       code: 'LOGIN_CHALLENGE_REQUIRED', message: JSON.stringify({ challenge_token: 'opaque' })
