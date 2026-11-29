@@ -823,6 +823,7 @@ export class ScaleMuleClient {
       timeout?: number;
       retries?: number;
       skipRetry?: boolean;
+      preserveErrorData?: boolean;
       signal?: AbortSignal;
       isAutoRefresh?: boolean;
       onAutoRefreshFailed?: (error: ApiError) => void;
@@ -1042,7 +1043,10 @@ export class ScaleMuleClient {
             continue;
           }
 
-          return { data: null, error };
+          // Some refusals intentionally carry structured next-step data (for
+          // example a 409 ownership challenge). Callers opt in and still get
+          // the original error; ordinary requests retain the existing contract.
+          return { data: init.preserveErrorData ? ((responseData?.data ?? null) as T | null) : null, error };
         }
 
         // Success — extract data from response

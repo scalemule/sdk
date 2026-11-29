@@ -1242,7 +1242,7 @@ var ScaleMuleClient = class {
             await sleep(delay);
             continue;
           }
-          return { data: null, error };
+          return { data: init.preserveErrorData ? responseData?.data ?? null : null, error };
         }
         const data = responseData?.data !== void 0 ? responseData.data : responseData;
         return { data, error: null };
