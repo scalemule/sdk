@@ -2710,9 +2710,9 @@ describe('EventsService', () => {
 describe('LeaderboardService', () => {
   it('should POST / for create', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ data: { id: 'lb1' } }));
-    await sm.leaderboard.create({ name: 'High Scores', sort_order: 'desc' });
+    await sm.leaderboard.create({ name: 'High Scores', score_type: 'lowest' });
     expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/leaderboard');
-    expect(JSON.parse(mockFetch.mock.calls[0][1].body).sort_order).toBe('desc');
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).score_type).toBe('lowest');
   });
 
   it('should POST /{boardId}/scores for submitScore', async () => {
@@ -2723,7 +2723,7 @@ describe('LeaderboardService', () => {
 
   it('should GET /{boardId}/rankings', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ data: [] }));
-    await sm.leaderboard.getRankings('lb1', { limit: 100 });
+    await sm.leaderboard.rankings('lb1', { limit: 100 });
     const url = mockFetch.mock.calls[0][0];
     expect(url).toContain('/v1/leaderboard/lb1/rankings');
     expect(url).toContain('limit=100');
@@ -2741,17 +2741,17 @@ describe('LeaderboardService', () => {
     expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/leaderboard/lb1/users/u1/history');
   });
 
-  it('should PATCH /{boardId}/users/{userId}/score for updateScore', async () => {
+  it('should PATCH /{boardId}/scores/{userId} for updateScore', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ data: {} }));
     await sm.leaderboard.updateScore('lb1', 'u1', { score: 2000 });
-    expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/leaderboard/lb1/users/u1/score');
+    expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/leaderboard/lb1/scores/u1');
     expect(mockFetch.mock.calls[0][1].method).toBe('PATCH');
   });
 
-  it('should DELETE /{boardId}/users/{userId}/score for deleteScore', async () => {
+  it('should DELETE /{boardId}/scores/{userId} for deleteScore', async () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ data: {} }));
     await sm.leaderboard.deleteScore('lb1', 'u1');
-    expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/leaderboard/lb1/users/u1/score');
+    expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/leaderboard/lb1/scores/u1');
     expect(mockFetch.mock.calls[0][1].method).toBe('DELETE');
   });
 });

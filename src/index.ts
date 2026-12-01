@@ -382,7 +382,31 @@ export type {
 export { EventsService } from './services/events';
 export type { CalendarEvent, Attendee } from './services/events';
 export { LeaderboardService } from './services/leaderboard';
-export type { Leaderboard, LeaderboardEntry, UserRank } from './services/leaderboard';
+export {
+  LEADERBOARD_NOT_SIGNED_IN,
+  LEADERBOARD_TEAM_CHANGE_TOO_SOON,
+  LEADERBOARD_DISPLAY_NAME_LENGTH,
+  LEADERBOARD_TEAM_LENGTH,
+  leaderboardFailure,
+  leaderboardPeriodKey
+} from './services/leaderboard';
+export type {
+  Leaderboard,
+  LeaderboardEntry,
+  LeaderboardRankings,
+  LeaderboardStanding,
+  LeaderboardTeamEntry,
+  LeaderboardTeamStandings,
+  LeaderboardScoreResult,
+  LeaderboardPlayer,
+  LeaderboardFailure,
+  LeaderboardScoreType,
+  LeaderboardPeriodKind,
+  LeaderboardKeepRule,
+  CreateLeaderboardInput,
+  UpdateLeaderboardInput,
+  UserRank
+} from './services/leaderboard';
 export { WebhooksService } from './services/webhooks';
 export type { Webhook } from './services/webhooks';
 export { NewslettersService } from './services/newsletters';

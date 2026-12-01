@@ -6174,58 +6174,252 @@ declare class EventsService extends ServiceModule {
 /**
  * Leaderboard Service Module
  *
- * Leaderboards: create, scores, rankings, history.
+ * Boards, scores and the name a player is shown with (ScaleMule Leaderboard),
+ * call for call the same as the iOS SDK's `ScaleMuleLeaderboard`.
  *
- * Routes:
- *   POST   /                              → create leaderboard
- *   POST   /{boardId}/scores              → submit score
- *   GET    /{boardId}/rankings            → get rankings
- *   GET    /{boardId}/users/{userId}/rank → user rank
- *   GET    /{boardId}/users/{userId}/history → user history
- *   PATCH  /{boardId}/users/{userId}/score  → update score
- *   DELETE /{boardId}/users/{userId}/score  → delete score
+ * A board has periods (none, a day, a week or a month): a score belongs to one
+ * period and nothing is reset when the next one starts. Each app sets its
+ * boards' rules in ScaleMule: which score is kept (`keep`), the bounds a score
+ * must be within, whether players may send their own score (`user_writes`),
+ * and whether the board can be read with no one signed in (`public_read`).
+ *
+ * Reading a board, its rankings, team standings and records needs no sign-in
+ * when the board allows it. `myStanding`, `submitScore`, `player` and
+ * `savePlayer` are always the signed-in player's own; with no one signed in
+ * they fail at once with `leaderboard_not_signed_in`, before anything is sent.
+ *
+ * Routes (gateway prefix `/v1/leaderboard`):
+ *   POST   /                                 create a board (app team)
+ *   GET    /by-name/{name}                   a board and its settings
+ *   PATCH  /{boardId}                        change a board's settings (app team)
+ *   GET    /{boardId}/rankings               one page of a period, best first
+ *   GET    /{boardId}/me                     the signed-in player's place
+ *   GET    /{boardId}/teams                  team standings of a period
+ *   GET    /{boardId}/records                each player's best ever
+ *   POST   /{boardId}/scores                 send a score
+ *   PATCH  /{boardId}/scores/{userId}        change a kept score (app team)
+ *   DELETE /{boardId}/scores/{userId}        remove a kept score (app team)
+ *   GET    /{boardId}/users/{userId}/rank    a player's place
+ *   GET    /{boardId}/users/{userId}/history a player's scores
+ *   GET    /players/me                       the signed-in player's name and team
+ *   PUT    /players/me                       save them
  */
 
+type LeaderboardScoreType = 'highest' | 'lowest';
+type LeaderboardPeriodKind = 'none' | 'daily' | 'weekly' | 'monthly';
+type LeaderboardKeepRule = 'last' | 'best' | 'first';
 interface Leaderboard {
     id: string;
-    name: string;
-    sort_order: 'asc' | 'desc';
-    entry_count?: number;
-    created_at: string;
+    leaderboard_name: string;
+    /** Whether a higher or a lower score ranks first. */
+    score_type: LeaderboardScoreType;
+    period: LeaderboardPeriodKind;
+    keep: LeaderboardKeepRule;
+    /** Whether a signed-in player may send their own score. */
+    user_writes: boolean;
+    min_score: number | null;
+    max_score: number | null;
+    /** Whether the board, its rankings, teams and records can be read with no one signed in. */
+    public_read: boolean;
+    /** A team's score is the average of its best `team_top_n` scores... */
+    team_top_n: number;
+    /** ...once at least `team_min_players` of its players have a score. */
+    team_min_players: number;
+    created_at?: string;
 }
 interface LeaderboardEntry {
-    user_id: string;
-    score: number;
     rank: number;
-    updated_at: string;
+    user_id: string;
+    display_name: string | null;
+    team: string | null;
+    score: number;
+    achieved_at?: string | null;
+    /** The period the score belongs to (on records: the one it was set in). */
+    period?: string | null;
+    metadata?: Record<string, unknown> | null;
+}
+interface LeaderboardRankings {
+    period: string;
+    rankings: LeaderboardEntry[];
+}
+interface LeaderboardStanding {
+    period: string;
+    /** Null when the player has no score in this period. */
+    entry: LeaderboardEntry | null;
+    surrounding: LeaderboardEntry[];
+}
+interface LeaderboardTeamEntry {
+    rank: number;
+    team: string;
+    score: number;
+    players_counted: number;
+}
+interface LeaderboardTeamStandings {
+    period: string;
+    teams: LeaderboardTeamEntry[];
+}
+interface LeaderboardScoreResult {
+    user_id: string;
+    period: string;
+    /** The score the board keeps now. */
+    score: number;
+    /** False when the board kept an earlier (first or better) score; still a success. */
+    accepted: boolean;
+    rank?: number | null;
+    metadata?: Record<string, unknown> | null;
+}
+interface LeaderboardPlayer {
+    display_name: string | null;
+    team: string | null;
+    /** When the player may move to another team; null when they may now. */
+    can_change_team_at: string | null;
 }
 interface UserRank {
     rank: number;
     score: number;
-    total_entries: number;
+    [key: string]: unknown;
 }
+interface CreateLeaderboardInput {
+    name: string;
+    score_type?: LeaderboardScoreType;
+    period?: LeaderboardPeriodKind;
+    keep?: LeaderboardKeepRule;
+    user_writes?: boolean;
+    min_score?: number;
+    max_score?: number;
+    public_read?: boolean;
+    team_top_n?: number;
+    team_min_players?: number;
+}
+interface UpdateLeaderboardInput {
+    keep?: LeaderboardKeepRule;
+    user_writes?: boolean;
+    /** null removes the bound. */
+    min_score?: number | null;
+    max_score?: number | null;
+    public_read?: boolean;
+    team_top_n?: number;
+    team_min_players?: number;
+}
+/** `code` of the refusal made here when an own-player call has no one signed in. */
+declare const LEADERBOARD_NOT_SIGNED_IN = "leaderboard_not_signed_in";
+/** The server's code for a team change less than 7 days after the last. */
+declare const LEADERBOARD_TEAM_CHANGE_TOO_SOON = "TEAM_CHANGE_TOO_SOON";
+/** Name and team lengths the service accepts, in characters, once trimmed. */
+declare const LEADERBOARD_DISPLAY_NAME_LENGTH: {
+    readonly min: 2;
+    readonly max: 24;
+};
+declare const LEADERBOARD_TEAM_LENGTH: {
+    readonly min: 2;
+    readonly max: 40;
+};
+/** Why a leaderboard call failed, read from its `ApiError` (as the iOS SDK's `LeaderboardError`). */
+type LeaderboardFailure = {
+    kind: 'not_signed_in';
+} | {
+    kind: 'invalid';
+    field: string | null;
+    message: string;
+} | {
+    kind: 'team_change_too_soon';
+    daysLeft: number | null;
+    message: string;
+} | {
+    kind: 'not_found';
+} | {
+    kind: 'not_allowed';
+    message: string;
+} | {
+    kind: 'other';
+};
+declare function leaderboardFailure(error: ApiError): LeaderboardFailure;
+/**
+ * The key of a period as the service writes it, for the calendar day (or week
+ * or month) in `timeZone` (default: where the code runs). Daily "2026-11-30",
+ * weekly ISO "2026-W49", monthly "2026-11"; all time has no key ("").
+ */
+declare function leaderboardPeriodKey(kind: LeaderboardPeriodKind, date?: Date, timeZone?: string): string;
 declare class LeaderboardService extends ServiceModule {
     protected basePath: string;
-    create(data: {
-        name: string;
-        sort_order?: 'asc' | 'desc';
-    }, options?: RequestOptions): Promise<ApiResponse<Leaderboard>>;
-    submitScore(boardId: string, data: {
-        user_id: string;
-        score: number;
-    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardEntry>>;
-    getRankings(boardId: string, rankingOptions?: {
+    /**
+     * The board with this name, with its settings. A board that does not exist
+     * and one that cannot be read without signing in both answer 404.
+     */
+    board(name: string, options?: RequestOptions): Promise<ApiResponse<Leaderboard>>;
+    /**
+     * One page of a board's rankings, best first. `period` is the key of the
+     * period to read (see `leaderboardPeriodKey`); without it the server reads
+     * the current one by the UTC date. `team` keeps only that team's players.
+     * `limit` is capped at 100.
+     */
+    rankings(boardId: string, query?: {
+        period?: string;
+        team?: string;
         limit?: number;
-        offset?: number;
-    }, requestOptions?: RequestOptions): Promise<ApiResponse<LeaderboardEntry[]>>;
-    getUserRank(boardId: string, userId: string, options?: RequestOptions): Promise<ApiResponse<UserRank>>;
-    getUserHistory(boardId: string, userId: string, options?: RequestOptions): Promise<ApiResponse<LeaderboardEntry[]>>;
-    updateScore(boardId: string, userId: string, data: {
+        page?: number;
+    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardRankings>>;
+    /**
+     * The signed-in player's own place in a period, with up to `around` rows on
+     * each side (5 at most). `entry` is null when they have no score in it.
+     */
+    myStanding(boardId: string, query?: {
+        period?: string;
+        around?: number;
+    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardStanding>>;
+    /** The board's team standings for a period, best first. */
+    teamStandings(boardId: string, query?: {
+        period?: string;
+        limit?: number;
+    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardTeamStandings>>;
+    /**
+     * The best score each player has ever kept on the board, across all
+     * periods, best first; each row says which period it was set in.
+     */
+    records(boardId: string, query?: {
+        limit?: number;
+    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardEntry[]>>;
+    /** Create a board. The app's team only (a secret key or a member). */
+    create(input: CreateLeaderboardInput, options?: RequestOptions): Promise<ApiResponse<Leaderboard>>;
+    /** Change a board's settings. The app's team only. */
+    update(boardId: string, changes: UpdateLeaderboardInput, options?: RequestOptions): Promise<ApiResponse<Leaderboard>>;
+    /**
+     * Send the signed-in player's score. On a daily board pass the day where
+     * the person is as `period`; the server refuses a day that is not "today"
+     * anywhere on Earth. A board that keeps the first or the best score answers
+     * `accepted: false` with the kept score, and that is a success. Sending the
+     * same score again is safe. The app's team may name `user_id`.
+     */
+    submitScore(boardId: string, input: {
         score: number;
-    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardEntry>>;
+        period?: string;
+        metadata?: Record<string, unknown>;
+        user_id?: string;
+    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardScoreResult>>;
+    /** Change a kept score. The app's team only. */
+    updateScore(boardId: string, userId: string, input: {
+        score: number;
+        period?: string;
+    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardScoreResult>>;
+    /** Remove a kept score. The app's team only. */
     deleteScore(boardId: string, userId: string, options?: RequestOptions): Promise<ApiResponse<{
         deleted: boolean;
     }>>;
+    getUserRank(boardId: string, userId: string, options?: RequestOptions): Promise<ApiResponse<UserRank>>;
+    getUserHistory(boardId: string, userId: string, options?: RequestOptions): Promise<ApiResponse<LeaderboardEntry[]>>;
+    /** The name and team the signed-in player is shown with; both null until they choose. */
+    player(options?: RequestOptions): Promise<ApiResponse<LeaderboardPlayer>>;
+    /**
+     * Save the name and team the signed-in player is shown with on every board
+     * of the app. `team` is what the player has after the call: pass their
+     * current team to keep it, null or blank to take it off. Moving to another
+     * team is allowed once in 7 days (`TEAM_CHANGE_TOO_SOON`, 409).
+     */
+    savePlayer(input: {
+        display_name: string;
+        team?: string | null;
+    }, options?: RequestOptions): Promise<ApiResponse<LeaderboardPlayer>>;
+    private notSignedIn;
 }
 
 /**
@@ -8838,4 +9032,4 @@ declare class ScaleMule {
     getClient(): ScaleMuleClient;
 }
 
-export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, IdentityService, type IdentityType, type IncomingRequestLike, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, LeaderboardService, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, OrchestratorService, PHOTO_BREAKPOINTS, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };
+export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreateLeaderboardInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, IdentityService, type IdentityType, type IncomingRequestLike, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEADERBOARD_DISPLAY_NAME_LENGTH, LEADERBOARD_NOT_SIGNED_IN, LEADERBOARD_TEAM_CHANGE_TOO_SOON, LEADERBOARD_TEAM_LENGTH, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, type LeaderboardFailure, type LeaderboardKeepRule, type LeaderboardPeriodKind, type LeaderboardPlayer, type LeaderboardRankings, type LeaderboardScoreResult, type LeaderboardScoreType, LeaderboardService, type LeaderboardStanding, type LeaderboardTeamEntry, type LeaderboardTeamStandings, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, OrchestratorService, PHOTO_BREAKPOINTS, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdateLeaderboardInput, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, leaderboardFailure, leaderboardPeriodKey, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };
