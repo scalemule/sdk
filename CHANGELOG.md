@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.0.86 - 2026-11-30
+
+- **`sm.leaderboard` now matches the Leaderboard service** (it called routes and fields the service never had). Same calls as the iOS SDK's `ScaleMuleLeaderboard`: `board(name)`, `rankings(boardId, { period, team, limit, page })`, `myStanding(boardId, { period, around })`, `teamStandings`, `records`, `submitScore(boardId, { score, period, metadata })`, `player()`, `savePlayer({ display_name, team })`, and for the app's team `create`, `update`, `updateScore`, `deleteScore`, `getUserRank`, `getUserHistory`.
+- `submitScore` no longer takes another user's id from a player: a player sends only their own score (the service refuses otherwise); the app's team may still name `user_id`. **Breaking** for callers of the old `submitScore(boardId, { user_id, score })` from a signed-in player, which the service already refused.
+- Own-player calls with no session fail at once with `leaderboard_not_signed_in`, before anything is sent.
+- New helpers: `leaderboardPeriodKey(kind, date, timeZone)` (the service's period keys), `leaderboardFailure(error)` (not signed in / invalid field / team change too soon with days left / not found / not allowed), and the name and team length limits.
+
 ## 0.0.85 - 2026-11-29
 
 - Requests may opt into `preserveErrorData` to retain structured ownership/MFA challenge data from an API error envelope. The original error remains present, and the default behavior is unchanged. Provider setup, ownership proof and sign-in UI still belong to each application.

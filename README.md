@@ -449,8 +449,15 @@ await sm.flagContent.createFlag({ content_type: 'post', content_id: postId, cate
 // Webhooks
 await sm.webhooks.create({ url: 'https://myapp.com/hooks', events: ['auth.user.created'] })
 
-// Leaderboard
-await sm.leaderboard.submitScore(boardId, { userId, score: 1500 })
+// Leaderboard (same calls as the iOS SDK's ScaleMuleLeaderboard)
+const { data: board } = await sm.leaderboard.board('my-daily-board')
+const today = leaderboardPeriodKey('daily', new Date(), 'America/Los_Angeles')
+await sm.leaderboard.submitScore(board.id, { score: 1500, period: today }) // signed-in player's own
+const { data: page } = await sm.leaderboard.rankings(board.id, { period: today, limit: 50 })
+const { data: mine } = await sm.leaderboard.myStanding(board.id, { period: today, around: 2 })
+const { data: teams } = await sm.leaderboard.teamStandings(board.id, { period: today })
+const { data: records } = await sm.leaderboard.records(board.id)
+await sm.leaderboard.savePlayer({ display_name: 'Ana', team: 'Walnut Creek' })
 
 // Listings
 const { data } = await sm.listings.nearby({ lat: 40.7, lng: -74.0, radius: 10 })

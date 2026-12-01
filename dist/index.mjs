@@ -7544,21 +7544,161 @@ var EventsService = class extends ServiceModule {
 };
 
 // src/services/leaderboard.ts
+var LEADERBOARD_NOT_SIGNED_IN = "leaderboard_not_signed_in";
+var LEADERBOARD_TEAM_CHANGE_TOO_SOON = "TEAM_CHANGE_TOO_SOON";
+var LEADERBOARD_DISPLAY_NAME_LENGTH = { min: 2, max: 24 };
+var LEADERBOARD_TEAM_LENGTH = { min: 2, max: 40 };
+function daysLeft(error) {
+  const tail = (error.message ?? "").split(":").pop() ?? "";
+  const match = /\d+/.exec(tail);
+  return match ? Number(match[0]) : null;
+}
+function leaderboardFailure(error) {
+  const code = (error.code ?? "").toString();
+  const upper = code.toUpperCase();
+  const message = error.message || "The board cannot be reached just now.";
+  if (code === LEADERBOARD_NOT_SIGNED_IN || error.status === 401 || upper === "UNAUTHORIZED" || upper === "SESSION_EXPIRED") {
+    return { kind: "not_signed_in" };
+  }
+  if (upper === LEADERBOARD_TEAM_CHANGE_TOO_SOON || error.status === 409) {
+    return { kind: "team_change_too_soon", daysLeft: daysLeft(error), message };
+  }
+  if (error.status === 400 || error.status === 422) return { kind: "invalid", field: error.field ?? null, message };
+  if (error.status === 404) return { kind: "not_found" };
+  if (error.status === 403) return { kind: "not_allowed", message };
+  return { kind: "other" };
+}
+function leaderboardPeriodKey(kind, date = /* @__PURE__ */ new Date(), timeZone) {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date).reduce((all, part) => ({ ...all, [part.type]: part.value }), {});
+  const year = Number(parts.year);
+  const month = Number(parts.month);
+  const day = Number(parts.day);
+  const pad = (n) => String(n).padStart(2, "0");
+  switch (kind) {
+    case "none":
+      return "";
+    case "monthly":
+      return `${year}-${pad(month)}`;
+    case "weekly": {
+      const local = new Date(Date.UTC(year, month - 1, day));
+      const weekday = local.getUTCDay() || 7;
+      local.setUTCDate(local.getUTCDate() + 4 - weekday);
+      const isoYear = local.getUTCFullYear();
+      const week = Math.ceil(((local.getTime() - Date.UTC(isoYear, 0, 1)) / 864e5 + 1) / 7);
+      return `${isoYear}-W${pad(week)}`;
+    }
+    default:
+      return `${year}-${pad(month)}-${pad(day)}`;
+  }
+}
 var LeaderboardService = class extends ServiceModule {
   constructor() {
     super(...arguments);
     this.basePath = "/v1/leaderboard";
   }
-  async create(data, options) {
-    return this.post("", data, options);
+  // --- Boards ---------------------------------------------------------------
+  /**
+   * The board with this name, with its settings. A board that does not exist
+   * and one that cannot be read without signing in both answer 404.
+   */
+  async board(name, options) {
+    return this._get(`/by-name/${pathSegment(name.trim(), "name")}`, options);
   }
-  async submitScore(boardId, data, options) {
-    return this.post(`/${pathSegment(boardId, "boardId")}/scores`, data, options);
-  }
-  async getRankings(boardId, rankingOptions, requestOptions) {
+  /**
+   * One page of a board's rankings, best first. `period` is the key of the
+   * period to read (see `leaderboardPeriodKey`); without it the server reads
+   * the current one by the UTC date. `team` keeps only that team's players.
+   * `limit` is capped at 100.
+   */
+  async rankings(boardId, query, options) {
     return this._get(
-      this.withQuery(`/${pathSegment(boardId, "boardId")}/rankings`, rankingOptions),
-      requestOptions
+      this.withQuery(`/${pathSegment(boardId, "boardId")}/rankings`, {
+        limit: clamp(query?.limit ?? 10, 1, 100),
+        page: Math.max(query?.page ?? 1, 1),
+        period: filled(query?.period),
+        team: filled(query?.team)
+      }),
+      options
+    );
+  }
+  /**
+   * The signed-in player's own place in a period, with up to `around` rows on
+   * each side (5 at most). `entry` is null when they have no score in it.
+   */
+  async myStanding(boardId, query, options) {
+    const refusal = this.notSignedIn();
+    if (refusal) return refusal;
+    return this._get(
+      this.withQuery(`/${pathSegment(boardId, "boardId")}/me`, {
+        around: clamp(query?.around ?? 2, 0, 5),
+        period: filled(query?.period)
+      }),
+      options
+    );
+  }
+  /** The board's team standings for a period, best first. */
+  async teamStandings(boardId, query, options) {
+    return this._get(
+      this.withQuery(`/${pathSegment(boardId, "boardId")}/teams`, {
+        period: filled(query?.period),
+        limit: query?.limit === void 0 ? void 0 : clamp(query.limit, 1, 100)
+      }),
+      options
+    );
+  }
+  /**
+   * The best score each player has ever kept on the board, across all
+   * periods, best first; each row says which period it was set in.
+   */
+  async records(boardId, query, options) {
+    const result = await this._get(
+      this.withQuery(`/${pathSegment(boardId, "boardId")}/records`, { limit: clamp(query?.limit ?? 100, 1, 100) }),
+      options
+    );
+    if (result.error) return { data: null, error: result.error };
+    return { data: result.data?.records ?? [], error: null };
+  }
+  /** Create a board. The app's team only (a secret key or a member). */
+  async create(input, options) {
+    return this.post("", input, options);
+  }
+  /** Change a board's settings. The app's team only. */
+  async update(boardId, changes, options) {
+    return this.patch(`/${pathSegment(boardId, "boardId")}`, changes, options);
+  }
+  // --- Scores ---------------------------------------------------------------
+  /**
+   * Send the signed-in player's score. On a daily board pass the day where
+   * the person is as `period`; the server refuses a day that is not "today"
+   * anywhere on Earth. A board that keeps the first or the best score answers
+   * `accepted: false` with the kept score, and that is a success. Sending the
+   * same score again is safe. The app's team may name `user_id`.
+   */
+  async submitScore(boardId, input, options) {
+    if (!input.user_id) {
+      const refusal = this.notSignedIn();
+      if (refusal) return refusal;
+    }
+    const body = { score: input.score };
+    const period = filled(input.period);
+    if (period) body.period = period;
+    if (input.metadata) body.metadata = input.metadata;
+    if (input.user_id) body.user_id = input.user_id;
+    return this.post(`/${pathSegment(boardId, "boardId")}/scores`, body, options);
+  }
+  /** Change a kept score. The app's team only. */
+  async updateScore(boardId, userId, input, options) {
+    return this.patch(
+      `/${pathSegment(boardId, "boardId")}/scores/${pathSegment(userId, "userId")}`,
+      input,
+      options
+    );
+  }
+  /** Remove a kept score. The app's team only. */
+  async deleteScore(boardId, userId, options) {
+    return this.del(
+      `/${pathSegment(boardId, "boardId")}/scores/${pathSegment(userId, "userId")}`,
+      options
     );
   }
   async getUserRank(boardId, userId, options) {
@@ -7573,20 +7713,53 @@ var LeaderboardService = class extends ServiceModule {
       options
     );
   }
-  async updateScore(boardId, userId, data, options) {
-    return this.patch(
-      `/${pathSegment(boardId, "boardId")}/users/${pathSegment(userId, "userId")}/score`,
-      data,
+  // --- Player ---------------------------------------------------------------
+  /** The name and team the signed-in player is shown with; both null until they choose. */
+  async player(options) {
+    const refusal = this.notSignedIn();
+    if (refusal) return refusal;
+    return this._get("/players/me", options);
+  }
+  /**
+   * Save the name and team the signed-in player is shown with on every board
+   * of the app. `team` is what the player has after the call: pass their
+   * current team to keep it, null or blank to take it off. Moving to another
+   * team is allowed once in 7 days (`TEAM_CHANGE_TOO_SOON`, 409).
+   */
+  async savePlayer(input, options) {
+    const refusal = this.notSignedIn();
+    if (refusal) return refusal;
+    const name = filled(input.display_name);
+    if (!name) {
+      return {
+        data: null,
+        error: {
+          code: "validation_error",
+          message: "Enter the name to show on boards.",
+          status: 400,
+          field: "display_name"
+        }
+      };
+    }
+    return this.put(
+      "/players/me",
+      { display_name: name, team: filled(input.team ?? void 0) ?? null },
       options
     );
   }
-  async deleteScore(boardId, userId, options) {
-    return this.del(
-      `/${pathSegment(boardId, "boardId")}/users/${pathSegment(userId, "userId")}/score`,
-      options
-    );
+  // --- Private --------------------------------------------------------------
+  notSignedIn() {
+    if (this.client.getSessionToken()) return null;
+    return { data: null, error: { code: LEADERBOARD_NOT_SIGNED_IN, message: "Sign in to do this.", status: 401 } };
   }
 };
+function filled(text) {
+  const trimmed = text?.trim();
+  return trimmed ? trimmed : void 0;
+}
+function clamp(value, min, max) {
+  return Math.min(Math.max(Math.trunc(value), min), max);
+}
 
 // src/services/webhooks.ts
 var WebhooksService = class extends ServiceModule {
@@ -9856,6 +10029,10 @@ export {
   FunctionsService,
   GraphService,
   IdentityService,
+  LEADERBOARD_DISPLAY_NAME_LENGTH,
+  LEADERBOARD_NOT_SIGNED_IN,
+  LEADERBOARD_TEAM_CHANGE_TOO_SOON,
+  LEADERBOARD_TEAM_LENGTH,
   LEGACY_ANONYMOUS_ID_KEYS,
   LeaderboardService,
   LeadsService,
@@ -9922,6 +10099,8 @@ export {
   isExperimentKey,
   isValidE164Phone,
   isVariantKey,
+  leaderboardFailure,
+  leaderboardPeriodKey,
   normalizeAndValidatePhone,
   normalizeExperiments,
   normalizePhoneNumber,
