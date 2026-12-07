@@ -13,7 +13,10 @@ describe('bounded browser capture', () => {
     const prepared = await prepareCommunityMapAttachment(file);
     expect(prepared).toBe(file);
     expect(new Uint8Array(await prepared.arrayBuffer())).toEqual(bytes);
-  });
+    // Deep-comparing 3 MiB byte-for-byte takes ~4 s (~6.5 s under coverage).
+    // Vitest 4 enforces the 5 s default timeout on this synchronous work,
+    // which Vitest 1 did not, so give this one test explicit headroom.
+  }, 30_000);
   it('rejects unsupported/oversize media before image decoding', async () => {
     await expect(
       prepareCommunityMapAttachment(new File(['x'], 'image.svg', { type: 'image/svg+xml' }))
