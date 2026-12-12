@@ -436,10 +436,15 @@ declare function readAnonymousId(storage: StorageAdapter): Promise<string | null
  *      keep the legacy key in step with it so a stale tab running old code
  *      doesn't desync. Return the value.
  *   3. No ID exists — mint a new UUID, dual-write canonical + legacy keys,
- *      return it.
+ *      then return the id the store holds.
  *
- * Concurrent callers against the same storage adapter are single-flighted
- * — the second caller receives the same promise as the first.
+ * Over a synchronous store (`localStorage`) one browser gets one id however
+ * many callers ask at once, through however many adapter objects or copies
+ * of this package: the store is read and written in one tick, and a freshly
+ * minted id is read back before anyone uses it. Callers sharing an adapter
+ * object always share one promise. Two DIFFERENT adapter objects over one
+ * asynchronous store are best effort: each reads back after writing, which
+ * agrees when the store applies operations in order.
  *
  * Idempotent. Safe to call on every request that needs the header. If you
  * cache the result in memory on the client, you can avoid the storage

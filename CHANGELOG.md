@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.0.87 - 2026-12-12
+
+- **One anonymous id per browser on a first visit.** `ensureAnonymousId(storage)` only kept callers in step when they shared one storage adapter object. Two adapters over the same `localStorage` (the Next.js SDK's client and its auth proxy, two client instances, or two bundled copies of this package) each read the store empty and minted their own id; the last write stayed stored, and the other caller used a different id until the next page load. Analytics events of a first page therefore carried an id the rest of the visit never used, and ad attribution counted one visitor twice.
+- A store whose reads are synchronous is now read and written in one tick, so a second caller reads what the first wrote. A freshly minted id is read back before use (a few microtasks, no timer), so it also agrees with an older copy of this package loaded on the same page; a caller that reads the new id in that moment waits for the same read-back.
+- Two different adapter objects over one asynchronous store stay best effort: each reads back after writing, which agrees when the store applies operations in order. Share one adapter object there.
+- An asynchronous store is still read once per key, and a failing read is reported once.
+- No API change. An id that already exists is returned as before, with no added delay. `@scalemule/nextjs` depends on a pinned version of this package: use 0.1.78 or later there to get this fix.
+
 ## 0.0.86 - 2026-11-30
 
 - **`sm.leaderboard` now matches the Leaderboard service** (it called routes and fields the service never had). Same calls as the iOS SDK's `ScaleMuleLeaderboard`: `board(name)`, `rankings(boardId, { period, team, limit, page })`, `myStanding(boardId, { period, around })`, `teamStandings`, `records`, `submitScore(boardId, { score, period, metadata })`, `player()`, `savePlayer({ display_name, team })`, and for the app's team `create`, `update`, `updateScore`, `deleteScore`, `getUserRank`, `getUserHistory`.

@@ -553,21 +553,140 @@ async function readAnonymousId(storage) {
   return null;
 }
 var inFlight = /* @__PURE__ */ new WeakMap();
+function isThenable(value) {
+  return !!value && typeof value.then === "function";
+}
+function ignore(value) {
+  if (isThenable(value)) {
+    Promise.resolve(value).catch(() => {
+    });
+  }
+}
+function write(storage, key, value) {
+  try {
+    const result = storage.setItem(key, value);
+    if (isThenable(result)) {
+      return Promise.resolve(result).then(
+        () => void 0,
+        () => void 0
+      );
+    }
+  } catch {
+  }
+  return void 0;
+}
+var SETTLE_TURNS = 10;
+async function settleTurns() {
+  for (let turn = 0; turn < SETTLE_TURNS; turn += 1) {
+    await Promise.resolve();
+  }
+}
+var SETTLING_KEY = /* @__PURE__ */ Symbol.for("@scalemule/sdk:anonymous-id-settling");
+function isSettling() {
+  try {
+    const count = globalThis[SETTLING_KEY];
+    return typeof count === "number" && count > 0;
+  } catch {
+    return false;
+  }
+}
+function beginSettling() {
+  try {
+    const host = globalThis;
+    const before = host[SETTLING_KEY];
+    host[SETTLING_KEY] = (typeof before === "number" && before > 0 ? before : 0) + 1;
+    return () => {
+      try {
+        const now = host[SETTLING_KEY];
+        if (typeof now === "number" && now > 1) host[SETTLING_KEY] = now - 1;
+        else delete host[SETTLING_KEY];
+      } catch {
+      }
+    };
+  } catch {
+    return () => void 0;
+  }
+}
+function resolveSynchronously(storage) {
+  let canonical;
+  try {
+    canonical = storage.getItem(STORAGE_KEYS.ANONYMOUS_ID);
+  } catch {
+    return { canonical: void 0 };
+  }
+  if (isThenable(canonical)) return { canonical };
+  const legacyValues = [];
+  for (const legacyKey of LEGACY_ANONYMOUS_ID_KEYS) {
+    let legacy;
+    try {
+      legacy = storage.getItem(legacyKey);
+    } catch {
+      return { canonical: void 0 };
+    }
+    if (isThenable(legacy)) {
+      ignore(legacy);
+      return { canonical: void 0 };
+    }
+    legacyValues.push(legacy);
+  }
+  const writes = [];
+  const put = (key, value) => {
+    const pending = write(storage, key, value);
+    if (pending) writes.push(pending);
+  };
+  if (canonical) {
+    LEGACY_ANONYMOUS_ID_KEYS.forEach((legacyKey, at) => {
+      if (legacyValues[at] !== canonical) put(legacyKey, canonical);
+    });
+    return { id: canonical, minted: false, writes };
+  }
+  const promoted = legacyValues.find((value) => !!value);
+  if (promoted) {
+    put(STORAGE_KEYS.ANONYMOUS_ID, promoted);
+    return { id: promoted, minted: false, writes };
+  }
+  const fresh = generateAnonymousId();
+  put(STORAGE_KEYS.ANONYMOUS_ID, fresh);
+  for (const legacyKey of LEGACY_ANONYMOUS_ID_KEYS) {
+    put(legacyKey, fresh);
+  }
+  return { id: fresh, minted: true, writes };
+}
+async function readBack(storage, held) {
+  try {
+    return await storage.getItem(STORAGE_KEYS.ANONYMOUS_ID) || held;
+  } catch {
+    return held;
+  }
+}
 function ensureAnonymousId(storage) {
   const existing = inFlight.get(storage);
   if (existing) return existing;
-  const promise = (async () => {
-    try {
-      return await resolveAnonymousId(storage);
-    } finally {
-      inFlight.delete(storage);
-    }
-  })();
+  const sync = resolveSynchronously(storage);
+  if ("id" in sync && !sync.minted && sync.writes.length === 0 && !isSettling()) {
+    return Promise.resolve(sync.id);
+  }
+  const promise = resolveSlowly(storage, sync).finally(() => {
+    inFlight.delete(storage);
+  });
   inFlight.set(storage, promise);
   return promise;
 }
-async function resolveAnonymousId(storage) {
-  const canonical = await storage.getItem(STORAGE_KEYS.ANONYMOUS_ID);
+async function resolveSlowly(storage, sync) {
+  if (!("id" in sync)) return resolveAnonymousId(storage, sync.canonical);
+  const mustReadBack = sync.minted || isSettling();
+  const endSettling = sync.minted ? beginSettling() : void 0;
+  try {
+    if (sync.writes.length > 0) await Promise.all(sync.writes);
+    if (!mustReadBack && !isSettling()) return sync.id;
+    await settleTurns();
+    return await readBack(storage, sync.id);
+  } finally {
+    endSettling?.();
+  }
+}
+async function resolveAnonymousId(storage, firstRead) {
+  const canonical = await (firstRead ?? storage.getItem(STORAGE_KEYS.ANONYMOUS_ID));
   if (canonical) {
     for (const legacyKey of LEGACY_ANONYMOUS_ID_KEYS) {
       const legacy = await storage.getItem(legacyKey);
@@ -601,7 +720,7 @@ async function resolveAnonymousId(storage) {
     } catch {
     }
   }
-  return fresh;
+  return readBack(storage, fresh);
 }
 
 // src/utils/path.ts
@@ -1890,11 +2009,14 @@ function findPhoneCountryByDialCode(dialCode) {
   const normalized = dialCode.startsWith("+") ? dialCode : `+${dialCode}`;
   return PHONE_COUNTRIES.find((country) => country.dialCode === normalized);
 }
-var DIAL_CODES_DESC = [...PHONE_COUNTRIES].sort((a, b) => b.dialCode.length - a.dialCode.length);
-function detectCountryFromE164(e164) {
+function byDialCodeLength(countries) {
+  return [...countries].sort((a, b) => b.dialCode.length - a.dialCode.length);
+}
+var DIAL_CODES_DESC = byDialCodeLength(PHONE_COUNTRIES);
+function detectCountryFromE164(e164, countries) {
   if (!e164 || !e164.startsWith("+")) return null;
   const normalized = "+" + e164.slice(1).replace(/\D/g, "");
-  for (const country of DIAL_CODES_DESC) {
+  for (const country of countries ? byDialCodeLength(countries) : DIAL_CODES_DESC) {
     const prefix = country.dialCode;
     if (normalized.startsWith(prefix)) {
       const local = normalized.slice(prefix.length);

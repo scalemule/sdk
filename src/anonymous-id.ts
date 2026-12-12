@@ -81,17 +81,173 @@ export async function readAnonymousId(storage: StorageAdapter): Promise<string |
 }
 
 /**
- * Per-storage in-flight promise cache. `StorageAdapter` is async, so the
+ * Per-storage in-flight promise cache. `StorageAdapter` may be async, so the
  * read-then-mint sequence inside `ensureAnonymousId` is interleavable —
  * without this guard, two concurrent first calls can both observe empty
  * storage, mint distinct UUIDs, and persist whichever write lands last,
  * leaving one in-flight request with a header value that no longer matches
  * stored state. The WeakMap collapses concurrent calls to a single resolve.
  *
- * Keyed by the storage object identity (not by some hash of its contents),
- * so callers that share a single adapter instance share the guard.
+ * Keyed by the storage object identity, so it only helps callers that share
+ * one adapter object. Two adapter objects over the same synchronous store
+ * (two client instances on a page, or two bundled copies of this package)
+ * are kept in step by the synchronous path and the settle read below.
  */
 const inFlight = new WeakMap<StorageAdapter, Promise<string>>();
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  return !!value && typeof (value as { then?: unknown }).then === 'function';
+}
+
+/** A dropped promise must not surface as an unhandled rejection. */
+function ignore(value: unknown): void {
+  if (isThenable(value)) {
+    Promise.resolve(value).catch(() => {
+      /* read again on the asynchronous path */
+    });
+  }
+}
+
+/**
+ * Start a write; a failing or rejecting write is non-fatal. Returns the
+ * pending write of an adapter that writes asynchronously.
+ */
+function write(storage: StorageAdapter, key: string, value: string): Promise<void> | undefined {
+  try {
+    const result = storage.setItem(key, value);
+    if (isThenable(result)) {
+      return Promise.resolve(result).then(
+        () => undefined,
+        () => undefined
+      );
+    }
+  } catch {
+    /* storage unavailable — non-fatal */
+  }
+  return undefined;
+}
+
+/**
+ * How many microtask turns a freshly minted id waits before it is read back.
+ * A copy of this package from before the synchronous path writes its own id
+ * two turns after it has read the store empty; the margin costs nothing.
+ */
+const SETTLE_TURNS = 10;
+
+async function settleTurns(): Promise<void> {
+  for (let turn = 0; turn < SETTLE_TURNS; turn += 1) {
+    await Promise.resolve();
+  }
+}
+
+/**
+ * Shared across every copy of this package on the page: a count of freshly
+ * minted ids that are settling. A caller that reads an id while the count is
+ * above zero waits its own turns and reads the store again, instead of
+ * keeping an id that may be replaced. Only a number is trusted here, and
+ * nothing waits on a value another copy left behind: a stuck or foreign
+ * value costs a few microtasks at most.
+ */
+const SETTLING_KEY = Symbol.for('@scalemule/sdk:anonymous-id-settling');
+type SettlingHost = { [SETTLING_KEY]?: unknown };
+
+function isSettling(): boolean {
+  try {
+    const count = (globalThis as SettlingHost)[SETTLING_KEY];
+    return typeof count === 'number' && count > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Mark a mint as settling; returns the function that ends it. Never throws. */
+function beginSettling(): () => void {
+  try {
+    const host = globalThis as SettlingHost;
+    const before = host[SETTLING_KEY];
+    host[SETTLING_KEY] = (typeof before === 'number' && before > 0 ? before : 0) + 1;
+    return () => {
+      try {
+        const now = host[SETTLING_KEY];
+        if (typeof now === 'number' && now > 1) host[SETTLING_KEY] = now - 1;
+        else delete host[SETTLING_KEY];
+      } catch {
+        /* the global object refuses changes — nothing to release */
+      }
+    };
+  } catch {
+    // The global object refuses new properties. This caller still reads
+    // back; callers in other copies are not held.
+    return () => undefined;
+  }
+}
+
+type SyncOutcome =
+  | { id: string; minted: boolean; writes: Array<Promise<void>> }
+  /** The adapter reads asynchronously; `canonical` is its first read, already started. */
+  | { canonical: PromiseLike<string | null> | undefined };
+
+/**
+ * Read-or-create in ONE tick, for adapters whose reads are synchronous
+ * (`localStorage`). Nothing can run between the read and the write, so two
+ * callers holding two different adapter objects over the same store cannot
+ * both see it empty: the second one reads what the first one wrote.
+ */
+function resolveSynchronously(storage: StorageAdapter): SyncOutcome {
+  let canonical: string | null | Promise<string | null>;
+  try {
+    canonical = storage.getItem(STORAGE_KEYS.ANONYMOUS_ID);
+  } catch {
+    // The asynchronous path reads again and reports the failure as before.
+    return { canonical: undefined };
+  }
+  if (isThenable(canonical)) return { canonical };
+  const legacyValues: Array<string | null> = [];
+  for (const legacyKey of LEGACY_ANONYMOUS_ID_KEYS) {
+    let legacy: string | null | Promise<string | null>;
+    try {
+      legacy = storage.getItem(legacyKey);
+    } catch {
+      return { canonical: undefined };
+    }
+    if (isThenable(legacy)) {
+      ignore(legacy);
+      return { canonical: undefined };
+    }
+    legacyValues.push(legacy);
+  }
+  const writes: Array<Promise<void>> = [];
+  const put = (key: string, value: string) => {
+    const pending = write(storage, key, value);
+    if (pending) writes.push(pending);
+  };
+  if (canonical) {
+    LEGACY_ANONYMOUS_ID_KEYS.forEach((legacyKey, at) => {
+      if (legacyValues[at] !== canonical) put(legacyKey, canonical as string);
+    });
+    return { id: canonical, minted: false, writes };
+  }
+  const promoted = legacyValues.find((value) => !!value);
+  if (promoted) {
+    put(STORAGE_KEYS.ANONYMOUS_ID, promoted);
+    return { id: promoted, minted: false, writes };
+  }
+  const fresh = generateAnonymousId();
+  put(STORAGE_KEYS.ANONYMOUS_ID, fresh);
+  for (const legacyKey of LEGACY_ANONYMOUS_ID_KEYS) {
+    put(legacyKey, fresh);
+  }
+  return { id: fresh, minted: true, writes };
+}
+
+/** What the store holds now, else the id this caller has. */
+async function readBack(storage: StorageAdapter, held: string): Promise<string> {
+  try {
+    return (await storage.getItem(STORAGE_KEYS.ANONYMOUS_ID)) || held;
+  } catch {
+    return held;
+  }
+}
 
 /**
  * Read-or-create the anonymous ID with legacy-key migration and dual-write.
@@ -102,10 +258,15 @@ const inFlight = new WeakMap<StorageAdapter, Promise<string>>();
  *      keep the legacy key in step with it so a stale tab running old code
  *      doesn't desync. Return the value.
  *   3. No ID exists — mint a new UUID, dual-write canonical + legacy keys,
- *      return it.
+ *      then return the id the store holds.
  *
- * Concurrent callers against the same storage adapter are single-flighted
- * — the second caller receives the same promise as the first.
+ * Over a synchronous store (`localStorage`) one browser gets one id however
+ * many callers ask at once, through however many adapter objects or copies
+ * of this package: the store is read and written in one tick, and a freshly
+ * minted id is read back before anyone uses it. Callers sharing an adapter
+ * object always share one promise. Two DIFFERENT adapter objects over one
+ * asynchronous store are best effort: each reads back after writing, which
+ * agrees when the store applies operations in order.
  *
  * Idempotent. Safe to call on every request that needs the header. If you
  * cache the result in memory on the client, you can avoid the storage
@@ -114,22 +275,41 @@ const inFlight = new WeakMap<StorageAdapter, Promise<string>>();
 export function ensureAnonymousId(storage: StorageAdapter): Promise<string> {
   const existing = inFlight.get(storage);
   if (existing) return existing;
-  const promise = (async () => {
-    try {
-      return await resolveAnonymousId(storage);
-    } finally {
-      // Release the slot so callers that arrive after the resolve don't
-      // pin a stale promise. By the time we get here the value is already
-      // persisted; the next caller will hit a fast canonical-read path.
-      inFlight.delete(storage);
-    }
-  })();
+  const sync = resolveSynchronously(storage);
+  if ('id' in sync && !sync.minted && sync.writes.length === 0 && !isSettling()) {
+    return Promise.resolve(sync.id);
+  }
+  // Release the slot once resolved so later callers don't pin a stale
+  // promise. By then the value is persisted; the next caller takes the fast
+  // canonical-read path. `finally` runs after the slot is set, whatever
+  // happens inside.
+  const promise = resolveSlowly(storage, sync).finally(() => {
+    inFlight.delete(storage);
+  });
   inFlight.set(storage, promise);
   return promise;
 }
 
-async function resolveAnonymousId(storage: StorageAdapter): Promise<string> {
-  const canonical = await storage.getItem(STORAGE_KEYS.ANONYMOUS_ID);
+async function resolveSlowly(storage: StorageAdapter, sync: SyncOutcome): Promise<string> {
+  if (!('id' in sync)) return resolveAnonymousId(storage, sync.canonical);
+  // Mark the mint before anything is awaited, so a caller in another copy
+  // that reads the new id meanwhile waits too.
+  const mustReadBack = sync.minted || isSettling();
+  const endSettling = sync.minted ? beginSettling() : undefined;
+  try {
+    // An adapter that writes asynchronously has stored the id before the
+    // next caller reads.
+    if (sync.writes.length > 0) await Promise.all(sync.writes);
+    if (!mustReadBack && !isSettling()) return sync.id;
+    await settleTurns();
+    return await readBack(storage, sync.id);
+  } finally {
+    endSettling?.();
+  }
+}
+
+async function resolveAnonymousId(storage: StorageAdapter, firstRead?: PromiseLike<string | null>): Promise<string> {
+  const canonical = await (firstRead ?? storage.getItem(STORAGE_KEYS.ANONYMOUS_ID));
   if (canonical) {
     // Best-effort: keep the legacy key in sync so any code still reading it
     // sees the same value. Cheap; ignore errors (private mode, quota, etc).
@@ -173,5 +353,6 @@ async function resolveAnonymousId(storage: StorageAdapter): Promise<string> {
       /* storage unavailable — non-fatal */
     }
   }
-  return fresh;
+  // Another adapter object over the same store may have written meanwhile.
+  return readBack(storage, fresh);
 }
