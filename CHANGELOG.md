@@ -6,7 +6,7 @@
 - A store whose reads are synchronous is now read and written in one tick, so a second caller reads what the first wrote. A freshly minted id is read back before use (a few microtasks, no timer), so it also agrees with an older copy of this package loaded on the same page; a caller that reads the new id in that moment waits for the same read-back.
 - Two different adapter objects over one asynchronous store stay best effort: each reads back after writing, which agrees when the store applies operations in order. Share one adapter object there.
 - An asynchronous store is still read once per key, and a failing read is reported once.
-- No API change. An id that already exists is returned as before, with no added delay. `@scalemule/nextjs` bundles its own copy of this package: use 0.1.78 or later there to get this fix.
+- No API change. An id that already exists is returned as before, with no added delay. `@scalemule/nextjs` depends on a pinned version of this package: use 0.1.78 or later there to get this fix.
 
 ## 0.0.86 - 2026-11-30
 

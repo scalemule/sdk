@@ -134,31 +134,52 @@ function write(storage: StorageAdapter, key: string, value: string): Promise<voi
  */
 const SETTLE_TURNS = 10;
 
-/**
- * Shared across every copy of this package on the page: set while a freshly
- * minted id is settling, so a caller that reads the new id in that window
- * waits for the same read-back instead of keeping an id that may be replaced.
- */
-const SETTLING_KEY = Symbol.for('@scalemule/sdk:anonymous-id-settling');
-type SettlingHost = { [SETTLING_KEY]?: Promise<void> };
-
-function settlingNow(): Promise<void> | undefined {
-  return (globalThis as SettlingHost)[SETTLING_KEY];
+async function settleTurns(): Promise<void> {
+  for (let turn = 0; turn < SETTLE_TURNS; turn += 1) {
+    await Promise.resolve();
+  }
 }
 
-function startSettling(): Promise<void> {
-  const host = globalThis as SettlingHost;
-  const turns = (async () => {
-    for (let turn = 0; turn < SETTLE_TURNS; turn += 1) {
-      await Promise.resolve();
-    }
-  })();
-  const all = Promise.all([host[SETTLING_KEY], turns]).then(() => undefined);
-  host[SETTLING_KEY] = all;
-  all.then(() => {
-    if (host[SETTLING_KEY] === all) delete host[SETTLING_KEY];
-  });
-  return all;
+/**
+ * Shared across every copy of this package on the page: a count of freshly
+ * minted ids that are settling. A caller that reads an id while the count is
+ * above zero waits its own turns and reads the store again, instead of
+ * keeping an id that may be replaced. Only a number is trusted here, and
+ * nothing waits on a value another copy left behind: a stuck or foreign
+ * value costs a few microtasks at most.
+ */
+const SETTLING_KEY = Symbol.for('@scalemule/sdk:anonymous-id-settling');
+type SettlingHost = { [SETTLING_KEY]?: unknown };
+
+function isSettling(): boolean {
+  try {
+    const count = (globalThis as SettlingHost)[SETTLING_KEY];
+    return typeof count === 'number' && count > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** Mark a mint as settling; returns the function that ends it. Never throws. */
+function beginSettling(): () => void {
+  try {
+    const host = globalThis as SettlingHost;
+    const before = host[SETTLING_KEY];
+    host[SETTLING_KEY] = (typeof before === 'number' && before > 0 ? before : 0) + 1;
+    return () => {
+      try {
+        const now = host[SETTLING_KEY];
+        if (typeof now === 'number' && now > 1) host[SETTLING_KEY] = now - 1;
+        else delete host[SETTLING_KEY];
+      } catch {
+        /* the global object refuses changes — nothing to release */
+      }
+    };
+  } catch {
+    // The global object refuses new properties. This caller still reads
+    // back; callers in other copies are not held.
+    return () => undefined;
+  }
 }
 
 type SyncOutcome =
@@ -255,28 +276,36 @@ export function ensureAnonymousId(storage: StorageAdapter): Promise<string> {
   const existing = inFlight.get(storage);
   if (existing) return existing;
   const sync = resolveSynchronously(storage);
-  if ('id' in sync && !sync.minted && sync.writes.length === 0 && !settlingNow()) {
+  if ('id' in sync && !sync.minted && sync.writes.length === 0 && !isSettling()) {
     return Promise.resolve(sync.id);
   }
-  const promise = (async () => {
-    try {
-      if (!('id' in sync)) return await resolveAnonymousId(storage, sync.canonical);
-      // An adapter that writes asynchronously has stored the id before the
-      // next caller reads.
-      if (sync.writes.length > 0) await Promise.all(sync.writes);
-      const settling = sync.minted ? startSettling() : settlingNow();
-      if (!settling) return sync.id;
-      await settling;
-      return await readBack(storage, sync.id);
-    } finally {
-      // Release the slot so callers that arrive after the resolve don't
-      // pin a stale promise. By the time we get here the value is already
-      // persisted; the next caller will hit a fast canonical-read path.
-      inFlight.delete(storage);
-    }
-  })();
+  // Release the slot once resolved so later callers don't pin a stale
+  // promise. By then the value is persisted; the next caller takes the fast
+  // canonical-read path. `finally` runs after the slot is set, whatever
+  // happens inside.
+  const promise = resolveSlowly(storage, sync).finally(() => {
+    inFlight.delete(storage);
+  });
   inFlight.set(storage, promise);
   return promise;
+}
+
+async function resolveSlowly(storage: StorageAdapter, sync: SyncOutcome): Promise<string> {
+  if (!('id' in sync)) return resolveAnonymousId(storage, sync.canonical);
+  // Mark the mint before anything is awaited, so a caller in another copy
+  // that reads the new id meanwhile waits too.
+  const mustReadBack = sync.minted || isSettling();
+  const endSettling = sync.minted ? beginSettling() : undefined;
+  try {
+    // An adapter that writes asynchronously has stored the id before the
+    // next caller reads.
+    if (sync.writes.length > 0) await Promise.all(sync.writes);
+    if (!mustReadBack && !isSettling()) return sync.id;
+    await settleTurns();
+    return await readBack(storage, sync.id);
+  } finally {
+    endSettling?.();
+  }
 }
 
 async function resolveAnonymousId(storage: StorageAdapter, firstRead?: PromiseLike<string | null>): Promise<string> {

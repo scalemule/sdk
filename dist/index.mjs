@@ -428,23 +428,36 @@ function write(storage, key, value) {
   return void 0;
 }
 var SETTLE_TURNS = 10;
-var SETTLING_KEY = /* @__PURE__ */ Symbol.for("@scalemule/sdk:anonymous-id-settling");
-function settlingNow() {
-  return globalThis[SETTLING_KEY];
+async function settleTurns() {
+  for (let turn = 0; turn < SETTLE_TURNS; turn += 1) {
+    await Promise.resolve();
+  }
 }
-function startSettling() {
-  const host = globalThis;
-  const turns = (async () => {
-    for (let turn = 0; turn < SETTLE_TURNS; turn += 1) {
-      await Promise.resolve();
-    }
-  })();
-  const all = Promise.all([host[SETTLING_KEY], turns]).then(() => void 0);
-  host[SETTLING_KEY] = all;
-  all.then(() => {
-    if (host[SETTLING_KEY] === all) delete host[SETTLING_KEY];
-  });
-  return all;
+var SETTLING_KEY = /* @__PURE__ */ Symbol.for("@scalemule/sdk:anonymous-id-settling");
+function isSettling() {
+  try {
+    const count = globalThis[SETTLING_KEY];
+    return typeof count === "number" && count > 0;
+  } catch {
+    return false;
+  }
+}
+function beginSettling() {
+  try {
+    const host = globalThis;
+    const before = host[SETTLING_KEY];
+    host[SETTLING_KEY] = (typeof before === "number" && before > 0 ? before : 0) + 1;
+    return () => {
+      try {
+        const now = host[SETTLING_KEY];
+        if (typeof now === "number" && now > 1) host[SETTLING_KEY] = now - 1;
+        else delete host[SETTLING_KEY];
+      } catch {
+      }
+    };
+  } catch {
+    return () => void 0;
+  }
 }
 function resolveSynchronously(storage) {
   let canonical;
@@ -502,23 +515,27 @@ function ensureAnonymousId(storage) {
   const existing = inFlight.get(storage);
   if (existing) return existing;
   const sync = resolveSynchronously(storage);
-  if ("id" in sync && !sync.minted && sync.writes.length === 0 && !settlingNow()) {
+  if ("id" in sync && !sync.minted && sync.writes.length === 0 && !isSettling()) {
     return Promise.resolve(sync.id);
   }
-  const promise = (async () => {
-    try {
-      if (!("id" in sync)) return await resolveAnonymousId(storage, sync.canonical);
-      if (sync.writes.length > 0) await Promise.all(sync.writes);
-      const settling = sync.minted ? startSettling() : settlingNow();
-      if (!settling) return sync.id;
-      await settling;
-      return await readBack(storage, sync.id);
-    } finally {
-      inFlight.delete(storage);
-    }
-  })();
+  const promise = resolveSlowly(storage, sync).finally(() => {
+    inFlight.delete(storage);
+  });
   inFlight.set(storage, promise);
   return promise;
+}
+async function resolveSlowly(storage, sync) {
+  if (!("id" in sync)) return resolveAnonymousId(storage, sync.canonical);
+  const mustReadBack = sync.minted || isSettling();
+  const endSettling = sync.minted ? beginSettling() : void 0;
+  try {
+    if (sync.writes.length > 0) await Promise.all(sync.writes);
+    if (!mustReadBack && !isSettling()) return sync.id;
+    await settleTurns();
+    return await readBack(storage, sync.id);
+  } finally {
+    endSettling?.();
+  }
 }
 async function resolveAnonymousId(storage, firstRead) {
   const canonical = await (firstRead ?? storage.getItem(STORAGE_KEYS.ANONYMOUS_ID));

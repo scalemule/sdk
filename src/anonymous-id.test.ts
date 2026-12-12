@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   STORAGE_KEYS,
   LEGACY_ANONYMOUS_ID_KEYS,
@@ -365,13 +365,13 @@ describe('anonymous-id', () => {
       const healthy: StorageAdapter = {
         getItem: async (k) => {
           reads.push(k);
-          return k === STORAGE_KEYS.ANONYMOUS_ID ? 'canon-1' : 'canon-1';
+          return 'canon-1';
         },
         setItem: async () => undefined,
         removeItem: async () => undefined
       };
       expect(await ensureAnonymousId(healthy)).toBe('canon-1');
-      expect(reads.filter((k) => k === STORAGE_KEYS.ANONYMOUS_ID)).toHaveLength(1);
+      expect(reads.slice().sort()).toEqual([STORAGE_KEYS.ANONYMOUS_ID, ...LEGACY_ANONYMOUS_ID_KEYS].sort());
 
       const unhandled: unknown[] = [];
       const onUnhandled = (reason: unknown) => unhandled.push(reason);
@@ -401,6 +401,78 @@ describe('anonymous-id', () => {
       } finally {
         process.off('unhandledRejection', onUnhandled);
       }
+    });
+
+    it('waits long enough for an older copy whose write lands several turns late', async () => {
+      // The older copy has read the store empty; its write lands eight
+      // microtask turns after it starts. A caller that mints in between must
+      // still end on the id that stays stored.
+      const data = new Map<string, string>();
+      let minted: Promise<string> | undefined;
+      const slowWrites: StorageAdapter = {
+        getItem: (k) => {
+          const value = data.get(k) ?? null;
+          if (LEGACY_ANONYMOUS_ID_KEYS.includes(k) && !minted) minted = ensureAnonymousId(adapterOver(data));
+          return value;
+        },
+        setItem: async (k, v) => {
+          if (k === STORAGE_KEYS.ANONYMOUS_ID) {
+            for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
+          }
+          data.set(k, v);
+        },
+        removeItem: () => undefined
+      };
+      const older = await ensureAsShippedBefore(slowWrites);
+      expect(await minted).toBe(older);
+      expect(data.get(STORAGE_KEYS.ANONYMOUS_ID)).toBe(older);
+    });
+
+    describe('the marker shared between copies of this package', () => {
+      const marker = Symbol.for('@scalemule/sdk:anonymous-id-settling');
+      const host = globalThis as Record<symbol, unknown>;
+      afterEach(() => {
+        delete host[marker];
+      });
+
+      it('is gone once a new id has settled', async () => {
+        const first = ensureAnonymousId(adapterOver(new Map()));
+        expect(host[marker]).toBe(1);
+        const second = ensureAnonymousId(adapterOver(new Map()));
+        expect(host[marker]).toBe(2);
+        await Promise.all([first, second]);
+        expect(marker in host).toBe(false);
+      });
+
+      it('never makes a call fail or hang, whatever another copy left there', async () => {
+        const rejected = Promise.reject(new Error('left by another copy'));
+        rejected.catch(() => undefined);
+        for (const left of [rejected, new Promise<void>(() => undefined), 'yes', -3, 7]) {
+          host[marker] = left;
+          const data = new Map<string, string>();
+          const id = await ensureAnonymousId(adapterOver(data));
+          expect(id).toMatch(/^[0-9a-f-]{36}$/i);
+          expect(await ensureAnonymousId(adapterOver(data))).toBe(id);
+        }
+      });
+
+      it('still works when the global object refuses the marker', async () => {
+        Object.defineProperty(host, marker, {
+          configurable: true,
+          get: () => {
+            throw new Error('sealed');
+          },
+          set: () => {
+            throw new Error('sealed');
+          }
+        });
+        const data = new Map<string, string>();
+        const adapter = adapterOver(data);
+        const id = await ensureAnonymousId(adapter);
+        expect(id).toMatch(/^[0-9a-f-]{36}$/i);
+        expect(await ensureAnonymousId(adapter)).toBe(id);
+        expect(data.get(STORAGE_KEYS.ANONYMOUS_ID)).toBe(id);
+      });
     });
 
     it('gives two client instances over one browser store the same id', async () => {
