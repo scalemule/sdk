@@ -34,27 +34,34 @@ export interface IncomingRequestLike {
 // IP validation
 // ============================================================================
 
+function isIPv4(value: string): boolean {
+  const octets = value.split('.');
+  return octets.length === 4 && octets.every((part) => /^(?:0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
+}
+
 /**
- * Validate an IPv4 or IPv6 address.
- * Returns the trimmed IP if valid, `undefined` otherwise.
+ * Accept one bare address, as required by the gateway. Keep this portable
+ * across Node, edge and browser bundles. Reject hostnames, ports and zones.
  */
 export function validateIP(ip: string | undefined | null): string | undefined {
-  if (!ip) return undefined;
-  const trimmed = ip.trim();
-  if (!trimmed) return undefined;
+  const value = ip?.trim();
+  if (!value || value.length > 45) return undefined;
+  if (!value.includes(':')) return isIPv4(value) ? value : undefined;
 
-  // IPv4
-  const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/;
-  // IPv6 (simplified)
-  const ipv6 =
-    /^(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$|^::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}$|^(?:[0-9a-fA-F]{1,4}:){1,7}:$|^(?:[0-9a-fA-F]{1,4}:){0,6}::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}$/;
-  // IPv4-mapped IPv6  (::ffff:192.0.2.1)
-  const mapped = /^::ffff:(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/i;
-
-  if (ipv4.test(trimmed) || ipv6.test(trimmed) || mapped.test(trimmed)) {
-    return trimmed;
+  // A single :: may stand for one or more omitted 16-bit words anywhere.
+  const halves = value.split('::');
+  if (halves.length > 2) return undefined;
+  const words = halves.flatMap((half) => (half ? half.split(':') : []));
+  let count = words.length;
+  const tail = words[words.length - 1];
+  if (tail?.includes('.')) {
+    // A dotted IPv4 tail occupies two words and must be the end of the literal.
+    if (!value.endsWith(tail) || !isIPv4(tail)) return undefined;
+    words.pop();
+    count += 1;
   }
-  return undefined;
+  if (halves.length === 2 ? count >= 8 : count !== 8) return undefined;
+  return words.every((word) => /^[0-9a-fA-F]{1,4}$/.test(word)) ? value : undefined;
 }
 
 // ============================================================================

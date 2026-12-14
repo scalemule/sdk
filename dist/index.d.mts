@@ -330,8 +330,8 @@ interface IncomingRequestLike {
     };
 }
 /**
- * Validate an IPv4 or IPv6 address.
- * Returns the trimmed IP if valid, `undefined` otherwise.
+ * Accept one bare address, as required by the gateway. Keep this portable
+ * across Node, edge and browser bundles. Reject hostnames, ports and zones.
  */
 declare function validateIP(ip: string | undefined | null): string | undefined;
 /**

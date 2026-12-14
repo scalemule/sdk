@@ -455,17 +455,26 @@ var ErrorCodes = {
 };
 
 // src/context.ts
+function isIPv4(value) {
+  const octets = value.split(".");
+  return octets.length === 4 && octets.every((part) => /^(?:0|[1-9][0-9]{0,2})$/.test(part) && Number(part) <= 255);
+}
 function validateIP(ip) {
-  if (!ip) return void 0;
-  const trimmed = ip.trim();
-  if (!trimmed) return void 0;
-  const ipv4 = /^(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/;
-  const ipv6 = /^(?:[0-9a-fA-F]{1,4}:){7}[0-9a-fA-F]{1,4}$|^::(?:[0-9a-fA-F]{1,4}:){0,6}[0-9a-fA-F]{1,4}$|^(?:[0-9a-fA-F]{1,4}:){1,7}:$|^(?:[0-9a-fA-F]{1,4}:){0,6}::(?:[0-9a-fA-F]{1,4}:){0,5}[0-9a-fA-F]{1,4}$/;
-  const mapped = /^::ffff:(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)$/i;
-  if (ipv4.test(trimmed) || ipv6.test(trimmed) || mapped.test(trimmed)) {
-    return trimmed;
+  const value = ip?.trim();
+  if (!value || value.length > 45) return void 0;
+  if (!value.includes(":")) return isIPv4(value) ? value : void 0;
+  const halves = value.split("::");
+  if (halves.length > 2) return void 0;
+  const words = halves.flatMap((half) => half ? half.split(":") : []);
+  let count = words.length;
+  const tail = words[words.length - 1];
+  if (tail?.includes(".")) {
+    if (!value.endsWith(tail) || !isIPv4(tail)) return void 0;
+    words.pop();
+    count += 1;
   }
-  return void 0;
+  if (halves.length === 2 ? count >= 8 : count !== 8) return void 0;
+  return words.every((word) => /^[0-9a-fA-F]{1,4}$/.test(word)) ? value : void 0;
 }
 function extractClientContext(request) {
   const h = request.headers;
