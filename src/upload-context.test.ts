@@ -8,6 +8,22 @@ const options = {
 };
 afterEach(() => vi.unstubAllGlobals());
 describe('forwarded identity across JSON and multipart requests', () => {
+  it('lets shared server clients forward reader IDs without sharing a generated identity', async () => {
+    const fetch = vi.fn(async () => Response.json({ data: { id: 'receipt' } }));
+    vi.stubGlobal('fetch', fetch);
+    const client = new ScaleMule({ apiKey: 'server-key', baseUrl: 'https://api.example.test', autoAnonymousId: false });
+    await client.initialize();
+    await client.data.get('profiles', reader);
+    await client.data.get('profiles', reader, options);
+    await client.communityMaps.uploadPhoto('places', reader, new Blob(['image'], { type: 'image/png' }), {
+      caption: 'Sky',
+      attribution: 'Contributor',
+      rights_confirmed: true
+    });
+    const calls = fetch.mock.calls as unknown as [string, RequestInit][];
+    expect(calls.map(([, init]) => new Headers(init.headers).get('x-anonymous-id'))).toEqual([null, reader, null]);
+  });
+
   it('preserves a server-selected reader across fresh SDK instances and a photo upload', async () => {
     const fetch = vi.fn(async () => Response.json({ data: { id: 'receipt' } }));
     vi.stubGlobal('fetch', fetch);
