@@ -880,6 +880,7 @@ var ScaleMuleClient = class {
     this.knownAccounts = /* @__PURE__ */ new Map();
     this.refreshPromise = null;
     this.apiKey = config.apiKey;
+    this.autoAnonymousId = config.autoAnonymousId !== false;
     this.applicationId = config.applicationId || null;
     this.baseUrl = config.baseUrl || GATEWAY_URLS[config.environment || "prod"];
     this.realtimeUrl = config.realtimeUrl;
@@ -912,7 +913,7 @@ var ScaleMuleClient = class {
     if (userId) this.userId = userId;
     const wsId = await this.storage.getItem(WORKSPACE_STORAGE_KEY);
     if (wsId) this.workspaceId = wsId;
-    await this.ensureAnonymousId();
+    if (this.autoAnonymousId) await this.ensureAnonymousId();
     if (this.multiSessionEnabled) {
       const poolJson = await this.storage.getItem(SESSION_POOL_KEY);
       if (poolJson) {
@@ -1238,7 +1239,7 @@ var ScaleMuleClient = class {
       if (this.workspaceId) {
         headers["x-sm-workspace-id"] = this.workspaceId;
       }
-      if (!init.skipAuth && !this.sessionToken && !Object.keys(headers).some((key) => key.toLowerCase() === "x-anonymous-id")) {
+      if (this.autoAnonymousId && !init.skipAuth && !this.sessionToken && !Object.keys(headers).some((key) => key.toLowerCase() === "x-anonymous-id")) {
         if (!this.anonymousId) {
           try {
             await this.ensureAnonymousId();
@@ -1363,7 +1364,8 @@ var ScaleMuleClient = class {
           }
           return { data: init.preserveErrorData ? responseData?.data ?? null : null, error };
         }
-        const data = responseData?.data !== void 0 ? responseData.data : responseData;
+        const bareDocument = typeof responseData?.id === "string" && typeof responseData.collection_id === "string" && responseData.success === void 0 && (method === "GET" || method === "POST" || method === "PATCH") && /^\/v1\/data\/[^/?]+\/documents(?:\/[^/?]+(?:\/conditional)?)?(?:\?|$)/.test(path);
+        const data = !bareDocument && responseData?.data !== void 0 ? responseData.data : responseData;
         return { data, error: null };
       } catch (err) {
         clearTimeout(timeoutId);
@@ -1494,7 +1496,7 @@ var ScaleMuleClient = class {
     }
     if (this.sessionToken) headers["Authorization"] = `Bearer ${this.sessionToken}`;
     if (this.workspaceId) headers["x-sm-workspace-id"] = this.workspaceId;
-    if (!this.sessionToken && !Object.keys(headers).some((key) => key.toLowerCase() === "x-anonymous-id")) {
+    if (this.autoAnonymousId && !this.sessionToken && !Object.keys(headers).some((key) => key.toLowerCase() === "x-anonymous-id")) {
       headers["x-anonymous-id"] = await this.ensureAnonymousId();
     }
     return headers;

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.88 - 2026-12-13
+
+- Data create, get and update preserve the full document when the service returns it directly. The document ID, collection ID, timestamps and nested fields now match the documented type and query results. Code that worked around missing metadata by reading fields directly should use the document’s `data` property. Other service envelopes and error handling remain unchanged.
+- Shared server clients can set `autoAnonymousId: false` to avoid assigning one process-wide identity to multiple visitors. Explicit reader headers continue to work on JSON and multipart requests. Browser defaults remain unchanged.
+
 ## 0.0.87 - 2026-12-12
 
 - **One anonymous id per browser on a first visit.** `ensureAnonymousId(storage)` only kept callers in step when they shared one storage adapter object. Two adapters over the same `localStorage` (the Next.js SDK's client and its auth proxy, two client instances, or two bundled copies of this package) each read the store empty and minted their own id; the last write stayed stored, and the other caller used a different id until the next page load. Analytics events of a first page therefore carried an id the rest of the visit never used, and ad attribution counted one visitor twice.

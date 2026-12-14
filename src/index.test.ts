@@ -475,6 +475,33 @@ describe('Retry Logic', () => {
 
 describe('DataService', () => {
   describe('CRUD', () => {
+    const document = {
+      id: 'doc1',
+      collection_id: 'todos',
+      data: { id: 'custom', data: 'Résumé 東京 🌍', done: false },
+      created_at: '2026-12-13T01:00:00Z',
+      updated_at: '2026-12-13T01:02:00Z'
+    };
+
+    it.each(['bare', 'wrapped'])('preserves the entire %s document across CRUD responses', async (shape) => {
+      const body = shape === 'bare' ? document : { success: true, data: document };
+      mockFetch.mockResolvedValueOnce(jsonResponse(body, 201));
+      expect(await sm.data.create('todos', document.data)).toEqual({ data: document, error: null });
+      mockFetch.mockResolvedValueOnce(jsonResponse(body));
+      expect(await sm.data.get('todos', document.id)).toEqual({ data: document, error: null });
+      mockFetch.mockResolvedValueOnce(jsonResponse(body));
+      expect(await sm.data.update('todos', document.id, document.data)).toEqual({ data: document, error: null });
+    });
+
+    it('keeps ordinary envelopes and failed document responses separate', async () => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...document, data: { deleted: true } }));
+      expect(await sm.data.delete('todos', 'doc1')).toEqual({ data: { deleted: true }, error: null });
+      mockFetch.mockResolvedValueOnce(jsonResponse({ ...document, error: { code: 'FORBIDDEN' } }, 403));
+      const denied = await sm.data.get('todos', 'doc1');
+      expect(denied.data).toBeNull();
+      expect(denied.error?.status).toBe(403);
+    });
+
     it('should POST to /{collection}/documents for create', async () => {
       mockFetch.mockResolvedValueOnce(jsonResponse({ data: { id: 'doc1' } }));
 

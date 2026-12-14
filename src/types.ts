@@ -173,6 +173,8 @@ export interface ScaleMuleConfig {
   realtimeUrl?: string;
   /** Environment preset ('dev' or 'prod'). Defaults to 'prod'. */
   environment?: 'dev' | 'prod';
+  /** Set false for shared server clients. Explicit reader headers still pass through. */
+  autoAnonymousId?: boolean;
   /** Retry configuration for transient failures */
   retry?: {
     /** Max retry attempts (default: 2) */

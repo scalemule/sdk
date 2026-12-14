@@ -30,6 +30,8 @@ import type {
 
 /** Shape of a raw JSON response before it's narrowed to ApiResponse<T>. */
 interface RawApiResponse {
+  id?: string;
+  collection_id?: string;
   success?: boolean;
   data?: unknown;
   error?: {
@@ -407,6 +409,7 @@ export class ScaleMuleClient {
   private rateLimitQueue: RateLimitQueue | null = null;
   private offlineQueue: OfflineQueue | null = null;
   private workspaceId: string | null = null;
+  private readonly autoAnonymousId: boolean;
   private anonymousId: string | null = null;
   // Per-client single-flight for the lazy mint. The shared helper has its
   // own WeakMap-keyed guard against concurrent callers; this field caches
@@ -425,6 +428,7 @@ export class ScaleMuleClient {
 
   constructor(config: ScaleMuleConfig) {
     this.apiKey = config.apiKey;
+    this.autoAnonymousId = config.autoAnonymousId !== false;
     this.applicationId = config.applicationId || null;
     this.baseUrl = config.baseUrl || GATEWAY_URLS[config.environment || 'prod'];
     this.realtimeUrl = config.realtimeUrl;
@@ -466,7 +470,7 @@ export class ScaleMuleClient {
     // legacy `sm_anonymous_id` left over by older `@scalemule/nextjs`
     // versions, and dual-writes during the migration window. See
     // ./anonymous-id.ts for the full contract.
-    await this.ensureAnonymousId();
+    if (this.autoAnonymousId) await this.ensureAnonymousId();
 
     // Load session pool when multi-session is enabled
     if (this.multiSessionEnabled) {
@@ -875,6 +879,7 @@ export class ScaleMuleClient {
       // instance-level single-flight on `ensureAnonymousId()` guarantees that a
       // burst of concurrent first requests all see the same minted value.
       if (
+        this.autoAnonymousId &&
         !init.skipAuth &&
         !this.sessionToken &&
         !Object.keys(headers).some((key) => key.toLowerCase() === 'x-anonymous-id')
@@ -1051,7 +1056,15 @@ export class ScaleMuleClient {
 
         // Success — extract data from response
         // Backend may return { data: T } or just T at top level
-        const data = responseData?.data !== undefined ? responseData.data : responseData;
+        // The Data service returns bare documents as well as enveloped ones.
+        // A document's own data field contains user fields, not the API payload.
+        const bareDocument =
+          typeof responseData?.id === 'string' &&
+          typeof responseData.collection_id === 'string' &&
+          responseData.success === undefined &&
+          (method === 'GET' || method === 'POST' || method === 'PATCH') &&
+          /^\/v1\/data\/[^/?]+\/documents(?:\/[^/?]+(?:\/conditional)?)?(?:\?|$)/.test(path);
+        const data = !bareDocument && responseData?.data !== undefined ? responseData.data : responseData;
         return { data: data as T, error: null };
       } catch (err) {
         clearTimeout(timeoutId);
@@ -1218,7 +1231,11 @@ export class ScaleMuleClient {
     }
     if (this.sessionToken) headers['Authorization'] = `Bearer ${this.sessionToken}`;
     if (this.workspaceId) headers['x-sm-workspace-id'] = this.workspaceId;
-    if (!this.sessionToken && !Object.keys(headers).some((key) => key.toLowerCase() === 'x-anonymous-id')) {
+    if (
+      this.autoAnonymousId &&
+      !this.sessionToken &&
+      !Object.keys(headers).some((key) => key.toLowerCase() === 'x-anonymous-id')
+    ) {
       headers['x-anonymous-id'] = await this.ensureAnonymousId();
     }
     return headers;

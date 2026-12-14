@@ -139,6 +139,8 @@ interface ScaleMuleConfig {
     realtimeUrl?: string;
     /** Environment preset ('dev' or 'prod'). Defaults to 'prod'. */
     environment?: 'dev' | 'prod';
+    /** Set false for shared server clients. Explicit reader headers still pass through. */
+    autoAnonymousId?: boolean;
     /** Retry configuration for transient failures */
     retry?: {
         /** Max retry attempts (default: 2) */
@@ -467,6 +469,7 @@ declare class ScaleMuleClient {
     private rateLimitQueue;
     private offlineQueue;
     private workspaceId;
+    private readonly autoAnonymousId;
     private anonymousId;
     private anonymousIdPromise;
     private multiSessionEnabled;
