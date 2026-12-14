@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.89 - 2026-12-13
+
+- Client context now accepts compressed IPv6 addresses in any valid position, including addresses with an IPv4 tail. Address validation rejects ambiguous IPv4 octets, malformed compression, zone identifiers and host-port pairs. Ingress selection remains the server’s responsibility.
+
 ## 0.0.88 - 2026-12-13
 
 - Data create, get and update preserve the full document when the service returns it directly. The document ID, collection ID, timestamps and nested fields now match the documented type and query results. Code that worked around missing metadata by reading fields directly should use the document’s `data` property. Other service envelopes and error handling remain unchanged.
