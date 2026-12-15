@@ -312,6 +312,7 @@ __export(index_exports, {
   AgentToolsService: () => AgentToolsService,
   AgentsService: () => AgentsService,
   AiService: () => AiService,
+  AlertsService: () => AlertsService,
   AnalyticsService: () => AnalyticsService,
   AudioService: () => AudioService,
   AuthService: () => AuthService,
@@ -5283,11 +5284,55 @@ var DataService = class extends ServiceModule {
   }
 };
 
+// src/services/alerts.ts
+function observationBody(input) {
+  if (!Number.isSafeInteger(input.sequence) || input.sequence <= 0) {
+    throw new RangeError("sequence must be a positive safe integer");
+  }
+  return {
+    source: input.source,
+    check: input.check,
+    resource: input.resource,
+    event_id: input.eventId,
+    sequence: input.sequence,
+    observed_at: input.observedAt,
+    state: input.state,
+    reason: input.reason,
+    metrics: {
+      pending: input.metrics?.pending,
+      oldest_seconds: input.metrics?.oldestSeconds
+    }
+  };
+}
+var AlertsService = class extends ServiceModule {
+  constructor() {
+    super(...arguments);
+    this.basePath = "/v1/monitor";
+  }
+  /** Server only. A receipt confirms ingestion. Delivery runs independently. */
+  report(input) {
+    if (typeof window !== "undefined") throw new Error("Reporting alerts requires a server");
+    return this.post("/events", observationBody(input));
+  }
+};
+
 // src/services/chat.ts
 var ChatService = class extends ServiceModule {
   constructor() {
     super(...arguments);
     this.basePath = "/v1/chat";
+    /** Server-only, write-only grants. Monitor installations cannot post arbitrary text. */
+    this.integrations = {
+      post: (input) => {
+        if (typeof window !== "undefined") throw new Error("Channel integrations require a server");
+        const id = pathSegment(input.installationId, "installationId");
+        return this.post(`/integrations/${id}/messages`, {
+          target_application_id: input.targetApplicationId,
+          idempotency_key: input.idempotencyKey,
+          text: input.text
+        });
+      }
+    };
   }
   // --------------------------------------------------------------------------
   // Conversations
@@ -10104,6 +10149,7 @@ var ScaleMule = class {
     this.realtime = new RealtimeService(this._client);
     this.video = new VideoService(this._client, this.storage);
     this.data = new DataService(this._client);
+    this.alerts = new AlertsService(this._client);
     this.chat = new ChatService(this._client);
     this.conference = new ConferenceService(this._client);
     this.social = new SocialService(this._client);
@@ -10285,6 +10331,7 @@ var index_default = ScaleMule;
   AgentToolsService,
   AgentsService,
   AiService,
+  AlertsService,
   AnalyticsService,
   AudioService,
   AuthService,

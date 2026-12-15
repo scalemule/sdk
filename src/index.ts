@@ -140,6 +140,9 @@ export type {
   AggregateOptions,
   AggregateResult
 } from './services/data';
+export { AlertsService } from './services/alerts';
+export type { AlertObservation, AlertReceipt } from './services/alerts';
+export type { IntegrationMessage } from './services/chat';
 export { ChatService } from './services/chat';
 export type {
   Conversation,
@@ -553,6 +556,7 @@ import { VideoService } from './services/video';
 
 // Application service imports
 import { DataService } from './services/data';
+import { AlertsService } from './services/alerts';
 import { ChatService } from './services/chat';
 import { ConferenceService } from './services/conference';
 import { SocialService } from './services/social';
@@ -652,6 +656,7 @@ export class ScaleMule {
 
   // Application services
   public readonly data: DataService;
+  public readonly alerts: AlertsService;
   public readonly chat: ChatService;
   public readonly conference: ConferenceService;
   public readonly social: SocialService;
@@ -734,6 +739,7 @@ export class ScaleMule {
 
     // Application services
     this.data = new DataService(this._client);
+    this.alerts = new AlertsService(this._client);
     this.chat = new ChatService(this._client);
     this.conference = new ConferenceService(this._client);
     this.social = new SocialService(this._client);
