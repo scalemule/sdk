@@ -600,3 +600,38 @@ authorized state, not access to historical source documents.
 
 This feature requires the new News migration and explicit operator enablement.
 It does not change existing publishing, maps, jobs, classifieds or reader flows.
+
+### Application health and channel messages
+
+Use a dedicated instance of the SDK on your server with the application's secret
+key and no signed-in user. Have an administrator register each health check,
+its reporting key and notification destinations in Monitor first.
+
+```ts
+const sm = new ScaleMule({ apiKey: process.env.SCALEMULE_API_KEY! })
+
+// Persist these values for retries. Sequence must increase per check.
+const { data, error } = await sm.alerts.report({
+  source, check, resource, eventId, sequence, observedAt,
+  state: pending > 0 ? 'firing' : 'healthy',
+  reason: pending > 0 ? 'overdue_receipts' : 'processing_clear',
+  metrics: { pending, oldestSeconds }
+})
+```
+
+Send a report before each heartbeat deadline. If the source cannot be read,
+report `unknown`. A receipt confirms ingestion. A `stale` outcome leaves health
+unchanged. Keep customer data, credentials and vendor payloads out of reports.
+
+For ordinary messages, a workspace administrator can separately authorize a
+private channel installation with the `messages` purpose. A `monitor` installation
+only receives Monitor notifications.
+
+```ts
+await sm.chat.integrations.post({
+  installationId, targetApplicationId, idempotencyKey, text
+})
+```
+
+Reuse the key and text to retry one post. The installation fixes the channel
+and identity. Messages are plain text, up to 2,000 characters, without mentions.

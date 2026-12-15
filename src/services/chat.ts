@@ -102,8 +102,28 @@ export interface PinnedMessagesResponse {
 // Chat Service
 // ============================================================================
 
+export interface IntegrationMessage {
+  installationId: string;
+  targetApplicationId: string;
+  text: string;
+  idempotencyKey: string;
+}
+
 export class ChatService extends ServiceModule {
   protected basePath = '/v1/chat';
+
+  /** Server-only, write-only grants. Monitor installations cannot post arbitrary text. */
+  readonly integrations = {
+    post: (input: IntegrationMessage): Promise<ApiResponse<{ message_id: string }>> => {
+      if (typeof window !== 'undefined') throw new Error('Channel integrations require a server');
+      const id = pathSegment(input.installationId, 'installationId');
+      return this.post<{ message_id: string }>(`/integrations/${id}/messages`, {
+        target_application_id: input.targetApplicationId,
+        idempotency_key: input.idempotencyKey,
+        text: input.text
+      });
+    }
+  };
 
   // --------------------------------------------------------------------------
   // Conversations
