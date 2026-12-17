@@ -9,6 +9,9 @@
  * @packageDocumentation
  */
 
+export * from './services/private-records';
+import { PrivateRecordsService } from './services/private-records';
+
 // Re-export core types
 export type {
   ApiResponse,
@@ -646,6 +649,8 @@ import { AgentSessionsService } from './services/agent-sessions';
  * ```
  */
 export class ScaleMule {
+  public readonly health: { veterinary: PrivateRecordsService };
+  public readonly insurance: { policies: PrivateRecordsService; claims: PrivateRecordsService };
   private readonly _client: ScaleMuleClient;
 
   // Core services
@@ -730,6 +735,11 @@ export class ScaleMule {
 
   constructor(config: ScaleMuleConfig) {
     this._client = new ScaleMuleClient(config);
+    this.health = { veterinary: new PrivateRecordsService(this._client, 'health/veterinary') };
+    this.insurance = {
+      policies: new PrivateRecordsService(this._client, 'insurance/policies'),
+      claims: new PrivateRecordsService(this._client, 'insurance/claims')
+    };
 
     // Core services
     this.auth = new AuthService(this._client);

@@ -302,6 +302,227 @@ interface ClientContext {
     anonymousId?: string;
 }
 
+declare class ScaleMuleClient {
+    private apiKey;
+    private applicationId;
+    private baseUrl;
+    private realtimeUrl?;
+    private debug;
+    private storage;
+    private defaultTimeout;
+    private maxRetries;
+    private backoffMs;
+    private sessionToken;
+    private userId;
+    private rateLimitQueue;
+    private offlineQueue;
+    private workspaceId;
+    private readonly autoAnonymousId;
+    private anonymousId;
+    private anonymousIdPromise;
+    private multiSessionEnabled;
+    private sessionPool;
+    private accountSwitcherEnabled;
+    private accountSwitcherPrivacy;
+    private knownAccounts;
+    private refreshPromise;
+    private onRefreshStart?;
+    private onRefreshEnd?;
+    private onAutoRefreshFailed?;
+    constructor(config: ScaleMuleConfig);
+    initialize(): Promise<void>;
+    setSession(token: string, userId: string): Promise<void>;
+    clearSession(): Promise<void>;
+    setAccessToken(token: string): void;
+    clearAccessToken(): void;
+    getSessionToken(): string | null;
+    getApplicationId(): string | null;
+    getUserId(): string | null;
+    isAuthenticated(): boolean;
+    /**
+     * Sync accessor for the cached anonymous ID. Returns `null` until either
+     * `initialize()` has run or `ensureAnonymousId()` has been awaited at
+     * least once. Use `ensureAnonymousId()` if you need a guaranteed value.
+     */
+    getAnonymousId(): string | null;
+    /**
+     * Lazy-mint or cache-then-return the anonymous ID.
+     *
+     * Always returns a usable string. Callers that need to attach the
+     * `x-anonymous-id` header before `initialize()` has completed (rare —
+     * usually only the very first unauthenticated request from a freshly
+     * constructed client) should `await` this rather than relying on
+     * `getAnonymousId()`.
+     *
+     * Concurrent callers receive the same in-flight promise — no risk of
+     * two simultaneous first requests minting two distinct IDs.
+     */
+    ensureAnonymousId(): Promise<string>;
+    isMultiSessionEnabled(): boolean;
+    /** Get all accounts in the session pool */
+    getSessionPool(): SessionPoolEntry[];
+    /** Get the active account entry, or null */
+    getActiveAccount(): SessionPoolEntry | null;
+    /** Add an account to the session pool and set it as active */
+    addAccount(entry: SessionPoolEntry): Promise<void>;
+    /** Switch to a different account in the pool. Returns false if not found. */
+    switchAccount(userId: string): Promise<boolean>;
+    /** Remove a specific account from the pool */
+    removeAccount(userId: string): Promise<void>;
+    /** Clear all accounts from the pool */
+    clearAllAccounts(): Promise<void>;
+    /** Persist session pool to storage */
+    private persistSessionPool;
+    isAccountSwitcherEnabled(): boolean;
+    getAccountSwitcherPrivacy(): AccountSwitcherPrivacy;
+    /** Get all known accounts that have logged in on this device (privacy-transformed) */
+    getKnownAccounts(): KnownAccountDisplay[];
+    /**
+     * Record an account as "known" on this device.
+     * Applies privacy transforms before storing — full email is never persisted
+     * in masked/minimal modes. Evicts oldest accounts if over the cap.
+     * Called automatically after successful login/register when account switcher is enabled.
+     */
+    addKnownAccount(account: KnownAccount): Promise<void>;
+    /** Remove a specific account from the known accounts list ("forget this account") */
+    removeKnownAccount(userId: string): Promise<void>;
+    /** Clear all known accounts ("forget all accounts on this device") */
+    clearKnownAccounts(): Promise<void>;
+    /** Persist known accounts to storage */
+    private persistKnownAccounts;
+    getBaseUrl(): string;
+    getRealtimeUrl(): string;
+    requiresRealtimeTicket(): boolean;
+    getApiKey(): string;
+    isOnline(): boolean;
+    getOfflineQueueLength(): number;
+    getRateLimitQueueLength(): number;
+    isRateLimited(): boolean;
+    setWorkspaceContext(id: string | null): void;
+    getWorkspaceId(): string | null;
+    request<T>(path: string, init?: {
+        method?: string;
+        body?: unknown;
+        headers?: Record<string, string>;
+        skipAuth?: boolean;
+        timeout?: number;
+        retries?: number;
+        skipRetry?: boolean;
+        preserveErrorData?: boolean;
+        signal?: AbortSignal;
+        isAutoRefresh?: boolean;
+        onAutoRefreshFailed?: (error: ApiError) => void;
+    }): Promise<ApiResponse<T>>;
+    get<T>(path: string, options?: RequestOptions): Promise<ApiResponse<T>>;
+    post<T>(path: string, body?: unknown, options?: RequestOptions): Promise<ApiResponse<T>>;
+    put<T>(path: string, body?: unknown, options?: RequestOptions): Promise<ApiResponse<T>>;
+    patch<T>(path: string, body?: unknown, options?: RequestOptions): Promise<ApiResponse<T>>;
+    del<T>(path: string, options?: RequestOptions): Promise<ApiResponse<T>>;
+    /**
+     * Upload a file using multipart/form-data.
+     *
+     * Supports progress tracking via XMLHttpRequest (browser only).
+     * Supports cancellation via AbortController signal.
+     * Retries with exponential backoff on transient failures.
+     */
+    upload<T>(path: string, file: File | Blob, additionalFields?: Record<string, string>, options?: RequestOptions & {
+        onProgress?: (progress: number) => void;
+    }): Promise<ApiResponse<T>>;
+    /** Preserve forwarded reader/auth context for both multipart transports. */
+    private uploadHeaders;
+    /**
+     * Single upload with XMLHttpRequest for progress tracking.
+     * Supports abort via AbortSignal.
+     */
+    private uploadWithXHR;
+    private syncOfflineQueue;
+}
+
+type PrivateDomain = 'health/veterinary' | 'insurance/policies' | 'insurance/claims';
+interface RecordScope {
+    id: string;
+    subject: string;
+    revision: number;
+}
+interface PrivateEntry {
+    title: string;
+    kind: string;
+    fields: Record<string, string>;
+}
+interface EntryVersion {
+    id: string;
+    revision: number;
+    etag: string;
+    entry: PrivateEntry;
+}
+interface RecordPage {
+    scope: RecordScope;
+    entries: EntryVersion[];
+    next: string | null;
+}
+interface CommandResult {
+    id: string;
+    scope_id: string;
+    revision: number;
+    etag: string;
+}
+interface RecordCapabilities {
+    mode: 'disabled' | 'read_only' | 'read_write';
+    contract: number;
+    documents: string;
+    releases: string;
+}
+/** Persist the result before issuing a mutation. Reuse only for the identical command. */
+declare function privateCommandId(): string;
+declare class PrivateRecordsService {
+    private readonly client;
+    private readonly root;
+    private readonly base;
+    constructor(client: ScaleMuleClient, domain: PrivateDomain);
+    capabilities(): Promise<ApiResponse<RecordCapabilities>>;
+    find(subject: string): Promise<ApiResponse<{
+        scope: RecordScope | null;
+    }>>;
+    lookup(operation: string): Promise<ApiResponse<CommandResult>>;
+    private mutate;
+    private veterinary;
+    receivingCode(): Promise<ApiResponse<{
+        code: string;
+        valid_seconds: number;
+    }>>;
+    inbox(): Promise<ApiResponse<{
+        items: {
+            id: string;
+            tag: string;
+        }[];
+    }>>;
+    openSummary(release: string): Promise<ApiResponse<{
+        label: string;
+        day: string;
+        due: string;
+        tag: string;
+        source: string;
+    }>>;
+    shareVaccine(scope: string, record: EntryVersion, recipient: string, minutes: 15 | 60 | 1440, key: string): Promise<ApiResponse<CommandResult>>;
+    activeShares(scope: string): Promise<ApiResponse<{
+        items: {
+            id: string;
+            entry: string;
+            tag: string;
+            expires: string;
+            opened: string | null;
+            opens: number;
+        }[];
+    }>>;
+    revokeVaccine(scope: string, release: string, key: string): Promise<ApiResponse<CommandResult>>;
+    create(subject: string, key: string): Promise<ApiResponse<CommandResult>>;
+    page(scope: RecordScope, after?: string): Promise<ApiResponse<RecordPage>>;
+    history(scope: string, record: string): Promise<ApiResponse<RecordPage>>;
+    save(scope: string, record: string, entry: PrivateEntry, key: string, revision?: number): Promise<ApiResponse<CommandResult>>;
+    remove(scope: string, record: string, revision: number, key: string): Promise<ApiResponse<CommandResult>>;
+    erase(scope: string, revision: number, key: string): Promise<ApiResponse<CommandResult>>;
+}
+
 /**
  * Client Context Utilities (Framework-Agnostic)
  *
@@ -453,142 +674,6 @@ declare function readAnonymousId(storage: StorageAdapter): Promise<string | null
  * round-trip after the first call.
  */
 declare function ensureAnonymousId(storage: StorageAdapter): Promise<string>;
-
-declare class ScaleMuleClient {
-    private apiKey;
-    private applicationId;
-    private baseUrl;
-    private realtimeUrl?;
-    private debug;
-    private storage;
-    private defaultTimeout;
-    private maxRetries;
-    private backoffMs;
-    private sessionToken;
-    private userId;
-    private rateLimitQueue;
-    private offlineQueue;
-    private workspaceId;
-    private readonly autoAnonymousId;
-    private anonymousId;
-    private anonymousIdPromise;
-    private multiSessionEnabled;
-    private sessionPool;
-    private accountSwitcherEnabled;
-    private accountSwitcherPrivacy;
-    private knownAccounts;
-    private refreshPromise;
-    private onRefreshStart?;
-    private onRefreshEnd?;
-    private onAutoRefreshFailed?;
-    constructor(config: ScaleMuleConfig);
-    initialize(): Promise<void>;
-    setSession(token: string, userId: string): Promise<void>;
-    clearSession(): Promise<void>;
-    setAccessToken(token: string): void;
-    clearAccessToken(): void;
-    getSessionToken(): string | null;
-    getApplicationId(): string | null;
-    getUserId(): string | null;
-    isAuthenticated(): boolean;
-    /**
-     * Sync accessor for the cached anonymous ID. Returns `null` until either
-     * `initialize()` has run or `ensureAnonymousId()` has been awaited at
-     * least once. Use `ensureAnonymousId()` if you need a guaranteed value.
-     */
-    getAnonymousId(): string | null;
-    /**
-     * Lazy-mint or cache-then-return the anonymous ID.
-     *
-     * Always returns a usable string. Callers that need to attach the
-     * `x-anonymous-id` header before `initialize()` has completed (rare —
-     * usually only the very first unauthenticated request from a freshly
-     * constructed client) should `await` this rather than relying on
-     * `getAnonymousId()`.
-     *
-     * Concurrent callers receive the same in-flight promise — no risk of
-     * two simultaneous first requests minting two distinct IDs.
-     */
-    ensureAnonymousId(): Promise<string>;
-    isMultiSessionEnabled(): boolean;
-    /** Get all accounts in the session pool */
-    getSessionPool(): SessionPoolEntry[];
-    /** Get the active account entry, or null */
-    getActiveAccount(): SessionPoolEntry | null;
-    /** Add an account to the session pool and set it as active */
-    addAccount(entry: SessionPoolEntry): Promise<void>;
-    /** Switch to a different account in the pool. Returns false if not found. */
-    switchAccount(userId: string): Promise<boolean>;
-    /** Remove a specific account from the pool */
-    removeAccount(userId: string): Promise<void>;
-    /** Clear all accounts from the pool */
-    clearAllAccounts(): Promise<void>;
-    /** Persist session pool to storage */
-    private persistSessionPool;
-    isAccountSwitcherEnabled(): boolean;
-    getAccountSwitcherPrivacy(): AccountSwitcherPrivacy;
-    /** Get all known accounts that have logged in on this device (privacy-transformed) */
-    getKnownAccounts(): KnownAccountDisplay[];
-    /**
-     * Record an account as "known" on this device.
-     * Applies privacy transforms before storing — full email is never persisted
-     * in masked/minimal modes. Evicts oldest accounts if over the cap.
-     * Called automatically after successful login/register when account switcher is enabled.
-     */
-    addKnownAccount(account: KnownAccount): Promise<void>;
-    /** Remove a specific account from the known accounts list ("forget this account") */
-    removeKnownAccount(userId: string): Promise<void>;
-    /** Clear all known accounts ("forget all accounts on this device") */
-    clearKnownAccounts(): Promise<void>;
-    /** Persist known accounts to storage */
-    private persistKnownAccounts;
-    getBaseUrl(): string;
-    getRealtimeUrl(): string;
-    requiresRealtimeTicket(): boolean;
-    getApiKey(): string;
-    isOnline(): boolean;
-    getOfflineQueueLength(): number;
-    getRateLimitQueueLength(): number;
-    isRateLimited(): boolean;
-    setWorkspaceContext(id: string | null): void;
-    getWorkspaceId(): string | null;
-    request<T>(path: string, init?: {
-        method?: string;
-        body?: unknown;
-        headers?: Record<string, string>;
-        skipAuth?: boolean;
-        timeout?: number;
-        retries?: number;
-        skipRetry?: boolean;
-        preserveErrorData?: boolean;
-        signal?: AbortSignal;
-        isAutoRefresh?: boolean;
-        onAutoRefreshFailed?: (error: ApiError) => void;
-    }): Promise<ApiResponse<T>>;
-    get<T>(path: string, options?: RequestOptions): Promise<ApiResponse<T>>;
-    post<T>(path: string, body?: unknown, options?: RequestOptions): Promise<ApiResponse<T>>;
-    put<T>(path: string, body?: unknown, options?: RequestOptions): Promise<ApiResponse<T>>;
-    patch<T>(path: string, body?: unknown, options?: RequestOptions): Promise<ApiResponse<T>>;
-    del<T>(path: string, options?: RequestOptions): Promise<ApiResponse<T>>;
-    /**
-     * Upload a file using multipart/form-data.
-     *
-     * Supports progress tracking via XMLHttpRequest (browser only).
-     * Supports cancellation via AbortController signal.
-     * Retries with exponential backoff on transient failures.
-     */
-    upload<T>(path: string, file: File | Blob, additionalFields?: Record<string, string>, options?: RequestOptions & {
-        onProgress?: (progress: number) => void;
-    }): Promise<ApiResponse<T>>;
-    /** Preserve forwarded reader/auth context for both multipart transports. */
-    private uploadHeaders;
-    /**
-     * Single upload with XMLHttpRequest for progress tracking.
-     * Supports abort via AbortSignal.
-     */
-    private uploadWithXHR;
-    private syncOfflineQueue;
-}
 
 /**
  * ServiceModule Base Class
@@ -8960,6 +9045,13 @@ declare function startMediaCapture(kind: 'video' | 'audio', signal?: AbortSignal
  * ```
  */
 declare class ScaleMule {
+    readonly health: {
+        veterinary: PrivateRecordsService;
+    };
+    readonly insurance: {
+        policies: PrivateRecordsService;
+        claims: PrivateRecordsService;
+    };
     private readonly _client;
     readonly auth: AuthService;
     readonly storage: StorageService;
@@ -9081,4 +9173,4 @@ declare class ScaleMule {
     getClient(): ScaleMuleClient;
 }
 
-export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AlertObservation, type AlertReceipt, AlertsService, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreateLeaderboardInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, IdentityService, type IdentityType, type IncomingRequestLike, type IntegrationMessage, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEADERBOARD_DISPLAY_NAME_LENGTH, LEADERBOARD_NOT_SIGNED_IN, LEADERBOARD_TEAM_CHANGE_TOO_SOON, LEADERBOARD_TEAM_LENGTH, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, type LeaderboardFailure, type LeaderboardKeepRule, type LeaderboardPeriodKind, type LeaderboardPlayer, type LeaderboardRankings, type LeaderboardScoreResult, type LeaderboardScoreType, LeaderboardService, type LeaderboardStanding, type LeaderboardTeamEntry, type LeaderboardTeamStandings, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, OrchestratorService, PHOTO_BREAKPOINTS, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdateLeaderboardInput, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, leaderboardFailure, leaderboardPeriodKey, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };
+export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AlertObservation, type AlertReceipt, AlertsService, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type CommandResult, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreateLeaderboardInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, type EntryVersion, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, IdentityService, type IdentityType, type IncomingRequestLike, type IntegrationMessage, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEADERBOARD_DISPLAY_NAME_LENGTH, LEADERBOARD_NOT_SIGNED_IN, LEADERBOARD_TEAM_CHANGE_TOO_SOON, LEADERBOARD_TEAM_LENGTH, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, type LeaderboardFailure, type LeaderboardKeepRule, type LeaderboardPeriodKind, type LeaderboardPlayer, type LeaderboardRankings, type LeaderboardScoreResult, type LeaderboardScoreType, LeaderboardService, type LeaderboardStanding, type LeaderboardTeamEntry, type LeaderboardTeamStandings, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, OrchestratorService, PHOTO_BREAKPOINTS, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type PrivateDomain, type PrivateEntry, PrivateRecordsService, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RecordCapabilities, type RecordPage, type RecordScope, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdateLeaderboardInput, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, leaderboardFailure, leaderboardPeriodKey, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, privateCommandId, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };

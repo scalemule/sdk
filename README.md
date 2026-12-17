@@ -635,3 +635,10 @@ await sm.chat.integrations.post({
 
 Reuse the key and text to retry one post. The installation fixes the channel
 and identity. Messages are plain text, up to 2,000 characters, without mentions.
+
+
+## Private record pilot
+
+The typed clients `sm.health.veterinary`, `sm.insurance.policies` and `sm.insurance.claims` require a signed-in owner and explicit tenant enablement. Each has independent `capabilities()`. Treat a failed check or a disabled mode as unavailable. Keep records private when access is unavailable. Never copy them to a public collection, a generic media upload, logs or analytics.
+
+Call `privateCommandId()` once per mutation and store the operation ID securely before submission. Reuse that same ID only for the identical operation after a network failure. Check `lookup(operationId)` for an uncertain result. Reload before resolving a revision conflict. Vaccination summaries support named recipients only. The clients do not send claims to insurance carriers.
