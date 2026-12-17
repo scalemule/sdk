@@ -4,7 +4,7 @@
  * Fetch-based client with:
  * - { data, error } response contract
  * - Exponential backoff with jitter on retries
- * - x-idempotency-key on POST retries (prevents duplicate side effects)
+ * - Stable x-idempotency-key across mutation attempts
  * - Rate limit queue (auto-queues on 429)
  * - Offline queue with persistence
  * - AbortController / AbortSignal support
@@ -89,7 +89,7 @@ function getBackoffDelay(attempt: number, baseDelay: number): number {
   return Math.min(exponential + jitter, MAX_BACKOFF_MS);
 }
 
-/** Generate a unique idempotency key for POST retries */
+/** Generate a single idempotency key per logical write */
 function generateIdempotencyKey(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
@@ -851,7 +851,12 @@ export class ScaleMuleClient {
         : undefined;
 
     let lastError: ApiError | null = null;
-    let idempotencyKey: string | null = null;
+    // Keep private records out of HTTP caches and reject redirects before following them.
+    const privateRecord = /^\/v1\/(?:health\/veterinary|insurance\/(?:policies|claims))\//.test(path);
+    const commandHeaders = Object.keys(init.headers ?? {}).filter((k) => k.toLowerCase() === 'x-idempotency-key');
+    if (commandHeaders.length > 1) throw new Error('Duplicate command key');
+    const idempotencyKey =
+      commandHeaders.length === 0 && ['POST', 'PUT', 'PATCH'].includes(method) ? generateIdempotencyKey() : null;
 
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       // Build headers (inside loop so sessionToken updates between retries)
@@ -896,13 +901,8 @@ export class ScaleMuleClient {
         }
       }
 
-      // On retry for POST/PUT/PATCH, attach the idempotency key
-      if (attempt > 0 && (method === 'POST' || method === 'PUT' || method === 'PATCH')) {
-        if (!idempotencyKey) {
-          idempotencyKey = generateIdempotencyKey();
-        }
-        headers['x-idempotency-key'] = idempotencyKey;
-      }
+      // A caller-owned command key remains unchanged, including on DELETE and refresh.
+      if (idempotencyKey) headers['x-idempotency-key'] = idempotencyKey;
 
       // AbortController for timeout (compose with user signal if provided)
       const controller = new AbortController();
@@ -919,6 +919,9 @@ export class ScaleMuleClient {
 
       try {
         const response = await fetch(url, {
+          ...(privateRecord
+            ? { cache: 'no-store' as const, redirect: 'error' as const, referrerPolicy: 'no-referrer' as const }
+            : {}),
           method,
           headers,
           body: bodyStr,

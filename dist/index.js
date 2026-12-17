@@ -360,6 +360,7 @@ __export(index_exports, {
   PermissionsService: () => PermissionsService,
   PhotoService: () => PhotoService,
   PollsService: () => PollsService,
+  PrivateRecordsService: () => PrivateRecordsService,
   QueueService: () => QueueService,
   RealtimeService: () => RealtimeService,
   ReferralsService: () => ReferralsService,
@@ -418,6 +419,7 @@ __export(index_exports, {
   pollSharePercent: () => pollSharePercent,
   pollVoterKey: () => pollVoterKey,
   prepareCommunityMapAttachment: () => prepareCommunityMapAttachment,
+  privateCommandId: () => privateCommandId,
   readAnonymousId: () => readAnonymousId,
   resolveStrategy: () => resolveStrategy,
   startMediaCapture: () => startMediaCapture,
@@ -427,6 +429,118 @@ __export(index_exports, {
   withExperiments: () => withExperiments
 });
 module.exports = __toCommonJS(index_exports);
+
+// src/services/private-records.ts
+function id(value) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)) {
+    throw new Error("Expected a UUIDv7");
+  }
+  return value;
+}
+function privateCommandId() {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  let time = Date.now();
+  for (let i = 5; i >= 0; i--) {
+    bytes[i] = time % 256;
+    time = Math.floor(time / 256);
+  }
+  bytes[6] = (bytes[6] ?? 0) & 15 | 112;
+  bytes[8] = (bytes[8] ?? 0) & 63 | 128;
+  return Array.from(bytes, (b, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + b.toString(16).padStart(2, "0")).join("");
+}
+var PrivateRecordsService = class {
+  constructor(client, domain) {
+    this.client = client;
+    if (!["health/veterinary", "insurance/policies", "insurance/claims"].includes(domain))
+      throw new Error("Invalid domain");
+    this.root = "/v1/" + domain;
+    this.base = this.root + (domain === "health/veterinary" ? "/passports" : "/wallets");
+  }
+  capabilities() {
+    return this.client.request(this.root + "/capabilities");
+  }
+  find(subject) {
+    return this.client.request(this.base + "/find", {
+      method: "POST",
+      body: { subject: id(subject) }
+    });
+  }
+  lookup(operation) {
+    return this.client.request(this.root + "/operations/lookup", {
+      method: "POST",
+      body: { operation_id: id(operation) }
+    });
+  }
+  mutate(path, method, key, body, version) {
+    const headers = { "X-Idempotency-Key": id(key) };
+    if (version !== void 0) {
+      if (!Number.isSafeInteger(version) || version < 1) throw new Error("Invalid revision");
+      headers["If-Match"] = '"' + version + '"';
+    }
+    return this.client.request(path, { method, headers, body });
+  }
+  veterinary() {
+    if (this.root !== "/v1/health/veterinary") throw new Error("Requires Veterinary Health");
+    return this.root;
+  }
+  receivingCode() {
+    return this.client.request(
+      this.veterinary() + "/releases/recipient-code",
+      { method: "POST" }
+    );
+  }
+  inbox() {
+    return this.client.request(this.veterinary() + "/releases/inbox");
+  }
+  openSummary(release) {
+    return this.client.request(
+      this.veterinary() + "/releases/open",
+      { method: "POST", body: { id: id(release) }, skipRetry: true }
+    );
+  }
+  shareVaccine(scope, record, recipient, minutes, key) {
+    return this.mutate(this.veterinary() + "/passports/" + id(scope) + "/releases", "POST", key, {
+      entry: id(record.id),
+      revision: record.revision,
+      recipient_code: recipient,
+      minutes
+    });
+  }
+  activeShares(scope) {
+    return this.client.request(this.veterinary() + "/passports/" + id(scope) + "/releases");
+  }
+  revokeVaccine(scope, release, key) {
+    return this.mutate(
+      this.veterinary() + "/passports/" + id(scope) + "/releases/" + id(release),
+      "DELETE",
+      key,
+      void 0,
+      1
+    );
+  }
+  create(subject, key) {
+    return this.mutate(this.base, "POST", key, { subject: id(subject) });
+  }
+  page(scope, after) {
+    return this.client.request(this.base + "/" + id(scope.id) + "/entries/query", {
+      method: "POST",
+      body: { after: after && id(after), revision: scope.revision }
+    });
+  }
+  history(scope, record) {
+    return this.client.request(this.base + "/" + id(scope) + "/entries/" + id(record) + "/revisions");
+  }
+  save(scope, record, entry, key, revision) {
+    const path = this.base + "/" + id(scope) + "/entries";
+    return revision === void 0 ? this.mutate(path, "POST", key, { id: id(record), entry }) : this.mutate(path + "/" + id(record), "PATCH", key, entry, revision);
+  }
+  remove(scope, record, revision, key) {
+    return this.mutate(this.base + "/" + id(scope) + "/entries/" + id(record), "DELETE", key, void 0, revision);
+  }
+  erase(scope, revision, key) {
+    return this.mutate(this.base + "/" + id(scope), "DELETE", key, void 0, revision);
+  }
+};
 
 // src/types.ts
 var ErrorCodes = {
@@ -1002,8 +1116,8 @@ var OfflineQueue = class {
   getAll() {
     return [...this.queue];
   }
-  async remove(id) {
-    this.queue = this.queue.filter((item) => item.id !== id);
+  async remove(id2) {
+    this.queue = this.queue.filter((item) => item.id !== id2);
     await this.save();
   }
   async clear() {
@@ -1200,9 +1314,9 @@ var ScaleMuleClient = class {
   async ensureAnonymousId() {
     if (this.anonymousId) return this.anonymousId;
     if (!this.anonymousIdPromise) {
-      this.anonymousIdPromise = ensureAnonymousId(this.storage).then((id) => {
-        this.anonymousId = id;
-        return id;
+      this.anonymousIdPromise = ensureAnonymousId(this.storage).then((id2) => {
+        this.anonymousId = id2;
+        return id2;
       }).finally(() => {
         this.anonymousIdPromise = null;
       });
@@ -1356,10 +1470,10 @@ var ScaleMuleClient = class {
   isRateLimited() {
     return this.rateLimitQueue?.isRateLimited || false;
   }
-  setWorkspaceContext(id) {
-    this.workspaceId = id;
-    if (id) {
-      this.storage.setItem(WORKSPACE_STORAGE_KEY, id);
+  setWorkspaceContext(id2) {
+    this.workspaceId = id2;
+    if (id2) {
+      this.storage.setItem(WORKSPACE_STORAGE_KEY, id2);
     } else {
       this.storage.removeItem(WORKSPACE_STORAGE_KEY);
     }
@@ -1381,7 +1495,10 @@ var ScaleMuleClient = class {
     const maxRetries = init.skipRetry ? 0 : init.retries ?? this.maxRetries;
     const bodyStr = init.body !== void 0 && init.body !== null ? typeof init.body === "string" ? init.body : JSON.stringify(init.body) : void 0;
     let lastError = null;
-    let idempotencyKey = null;
+    const privateRecord = /^\/v1\/(?:health\/veterinary|insurance\/(?:policies|claims))\//.test(path);
+    const commandHeaders = Object.keys(init.headers ?? {}).filter((k) => k.toLowerCase() === "x-idempotency-key");
+    if (commandHeaders.length > 1) throw new Error("Duplicate command key");
+    const idempotencyKey = commandHeaders.length === 0 && ["POST", "PUT", "PATCH"].includes(method) ? generateIdempotencyKey() : null;
     for (let attempt = 0; attempt <= maxRetries; attempt++) {
       const headers = {
         "x-api-key": this.apiKey,
@@ -1408,12 +1525,7 @@ var ScaleMuleClient = class {
           headers["x-anonymous-id"] = this.anonymousId;
         }
       }
-      if (attempt > 0 && (method === "POST" || method === "PUT" || method === "PATCH")) {
-        if (!idempotencyKey) {
-          idempotencyKey = generateIdempotencyKey();
-        }
-        headers["x-idempotency-key"] = idempotencyKey;
-      }
+      if (idempotencyKey) headers["x-idempotency-key"] = idempotencyKey;
       const controller = new AbortController();
       const timeoutId = setTimeout(() => controller.abort(), timeout);
       if (init.signal) {
@@ -1425,6 +1537,7 @@ var ScaleMuleClient = class {
       }
       try {
         const response = await fetch(url, {
+          ...privateRecord ? { cache: "no-store", redirect: "error", referrerPolicy: "no-referrer" } : {},
           method,
           headers,
           body: bodyStr,
@@ -2021,14 +2134,11 @@ function findPhoneCountryByDialCode(dialCode) {
   const normalized = dialCode.startsWith("+") ? dialCode : `+${dialCode}`;
   return PHONE_COUNTRIES.find((country) => country.dialCode === normalized);
 }
-function byDialCodeLength(countries) {
-  return [...countries].sort((a, b) => b.dialCode.length - a.dialCode.length);
-}
-var DIAL_CODES_DESC = byDialCodeLength(PHONE_COUNTRIES);
-function detectCountryFromE164(e164, countries) {
+var DIAL_CODES_DESC = [...PHONE_COUNTRIES].sort((a, b) => b.dialCode.length - a.dialCode.length);
+function detectCountryFromE164(e164) {
   if (!e164 || !e164.startsWith("+")) return null;
   const normalized = "+" + e164.slice(1).replace(/\D/g, "");
-  for (const country of countries ? byDialCodeLength(countries) : DIAL_CODES_DESC) {
+  for (const country of DIAL_CODES_DESC) {
     const prefix = country.dialCode;
     if (normalized.startsWith(prefix)) {
       const local = normalized.slice(prefix.length);
@@ -3598,12 +3708,12 @@ var StorageService = class extends ServiceModule {
     });
   }
   /** @deprecated Use getInfo() instead */
-  async getFile(id) {
-    return this.getInfo(id);
+  async getFile(id2) {
+    return this.getInfo(id2);
   }
   /** @deprecated Use delete() instead */
-  async deleteFile(id) {
-    return this.delete(id);
+  async deleteFile(id2) {
+    return this.delete(id2);
   }
   /** @deprecated Use list() instead */
   async listFiles(params) {
@@ -5116,8 +5226,8 @@ var VideoService = class extends ServiceModule {
     });
   }
   /** @deprecated Use get() instead */
-  async getVideo(id) {
-    return this.get(id);
+  async getVideo(id2) {
+    return this.get(id2);
   }
   // --------------------------------------------------------------------------
   // Private: Chunk upload
@@ -5267,16 +5377,16 @@ var DataService = class extends ServiceModule {
     return this.create(collection, data);
   }
   /** @deprecated Use get() instead */
-  async getDocument(collection, id) {
-    return this.get(collection, id);
+  async getDocument(collection, id2) {
+    return this.get(collection, id2);
   }
   /** @deprecated Use update() instead */
-  async updateDocument(collection, id, data) {
-    return this.update(collection, id, data);
+  async updateDocument(collection, id2, data) {
+    return this.update(collection, id2, data);
   }
   /** @deprecated Use delete() instead */
-  async deleteDocument(collection, id) {
-    return this.delete(collection, id);
+  async deleteDocument(collection, id2) {
+    return this.delete(collection, id2);
   }
   /** @deprecated Use query() instead */
   async queryDocuments(collection, options) {
@@ -5325,8 +5435,8 @@ var ChatService = class extends ServiceModule {
     this.integrations = {
       post: (input) => {
         if (typeof window !== "undefined") throw new Error("Channel integrations require a server");
-        const id = pathSegment(input.installationId, "installationId");
-        return this.post(`/integrations/${id}/messages`, {
+        const id2 = pathSegment(input.installationId, "installationId");
+        return this.post(`/integrations/${id2}/messages`, {
           target_application_id: input.targetApplicationId,
           idempotency_key: input.idempotencyKey,
           text: input.text
@@ -5343,8 +5453,8 @@ var ChatService = class extends ServiceModule {
   async listConversations(params, requestOptions) {
     return this._list("/conversations", params, requestOptions);
   }
-  async getConversation(id, options) {
-    return this._get(`/conversations/${pathSegment(id, "id")}`, options);
+  async getConversation(id2, options) {
+    return this._get(`/conversations/${pathSegment(id2, "id")}`, options);
   }
   async addParticipant(conversationId, userId, options) {
     return this.post(
@@ -5968,18 +6078,18 @@ var BillingService = class extends ServiceModule {
     void options;
     return this.retiredSurface("/v1/money/billing/subscriptions");
   }
-  async cancelSubscription(id, options) {
+  async cancelSubscription(id2, options) {
     void options;
-    return this.retiredSurface(`/v1/money/billing/subscriptions/${id}/cancel`);
+    return this.retiredSurface(`/v1/money/billing/subscriptions/${id2}/cancel`);
   }
-  async resumeSubscription(id, options) {
+  async resumeSubscription(id2, options) {
     void options;
-    return this.retiredSurface(`/v1/money/billing/subscriptions/${id}/resume`);
+    return this.retiredSurface(`/v1/money/billing/subscriptions/${id2}/resume`);
   }
-  async upgradeSubscription(id, data, options) {
+  async upgradeSubscription(id2, data, options) {
     void data;
     void options;
-    return this.retiredSurface(`/v1/money/billing/subscriptions/${id}/upgrade`);
+    return this.retiredSurface(`/v1/money/billing/subscriptions/${id2}/upgrade`);
   }
   // --------------------------------------------------------------------------
   // Usage
@@ -5999,14 +6109,14 @@ var BillingService = class extends ServiceModule {
   async listInvoices(params, options) {
     return this._list("/invoices", params, options);
   }
-  async getInvoice(id, options) {
-    return this._get(`/invoices/${pathSegment(id, "id")}`, options);
+  async getInvoice(id2, options) {
+    return this._get(`/invoices/${pathSegment(id2, "id")}`, options);
   }
-  async payInvoice(id, options) {
-    return this.post(`/invoices/${pathSegment(id, "id")}/pay`, void 0, options);
+  async payInvoice(id2, options) {
+    return this.post(`/invoices/${pathSegment(id2, "id")}/pay`, void 0, options);
   }
-  async getInvoicePdf(id, options) {
-    return this._get(`/invoices/${pathSegment(id, "id")}/pdf`, options);
+  async getInvoicePdf(id2, options) {
+    return this._get(`/invoices/${pathSegment(id2, "id")}/pdf`, options);
   }
   // --------------------------------------------------------------------------
   // Connected Accounts (Marketplace)
@@ -6014,22 +6124,22 @@ var BillingService = class extends ServiceModule {
   async createConnectedAccount(data, options) {
     return this.post("/connected-accounts", data, options);
   }
-  async getConnectedAccount(id, options) {
-    return this._get(`/connected-accounts/${pathSegment(id, "id")}`, options);
+  async getConnectedAccount(id2, options) {
+    return this._get(`/connected-accounts/${pathSegment(id2, "id")}`, options);
   }
   async getMyConnectedAccount(options) {
     return this._get("/connected-accounts/me", options);
   }
-  async createOnboardingLink(id, data, options) {
-    return this.post(`/connected-accounts/${pathSegment(id, "id")}/onboarding-link`, data, options);
+  async createOnboardingLink(id2, data, options) {
+    return this.post(`/connected-accounts/${pathSegment(id2, "id")}/onboarding-link`, data, options);
   }
-  async getAccountBalance(id, options) {
+  async getAccountBalance(id2, options) {
     void options;
-    return this.retiredSurface(`/v1/money/billing/connected-accounts/${id}/balance`);
+    return this.retiredSurface(`/v1/money/billing/connected-accounts/${id2}/balance`);
   }
-  async createAccountSession(id, options) {
+  async createAccountSession(id2, options) {
     return this.post(
-      `/connected-accounts/${pathSegment(id, "id")}/account-session`,
+      `/connected-accounts/${pathSegment(id2, "id")}/account-session`,
       void 0,
       options
     );
@@ -6048,9 +6158,9 @@ var BillingService = class extends ServiceModule {
     void options;
     return this.retiredSurface("/v1/money/billing/payments");
   }
-  async getPayment(id, options) {
+  async getPayment(id2, options) {
     void options;
-    return this.retiredSurface(`/v1/money/billing/payments/${id}`);
+    return this.retiredSurface(`/v1/money/billing/payments/${id2}`);
   }
   async listPayments(params, options) {
     void params;
@@ -6060,10 +6170,10 @@ var BillingService = class extends ServiceModule {
   // --------------------------------------------------------------------------
   // Refunds
   // --------------------------------------------------------------------------
-  async refundPayment(id, data, options) {
+  async refundPayment(id2, data, options) {
     void data;
     void options;
-    return this.retiredSurface(`/v1/money/billing/payments/${id}/refund`);
+    return this.retiredSurface(`/v1/money/billing/payments/${id2}/refund`);
   }
   // --------------------------------------------------------------------------
   // Payouts
@@ -6118,20 +6228,20 @@ var BillingService = class extends ServiceModule {
     void options;
     return this.retiredSurface("/v1/money/billing/prices");
   }
-  async deactivatePrice(id, options) {
+  async deactivatePrice(id2, options) {
     void options;
-    return this.retiredSurface(`/v1/money/billing/prices/${id}/deactivate`);
+    return this.retiredSurface(`/v1/money/billing/prices/${id2}/deactivate`);
   }
   async createConnectedSubscription(data, options) {
     void data;
     void options;
     return this.retiredSurface("/v1/money/billing/connected-subscriptions");
   }
-  async cancelConnectedSubscription(id, data, options) {
+  async cancelConnectedSubscription(id2, data, options) {
     void data;
     void options;
     return this.retiredSurface(
-      `/v1/money/billing/connected-subscriptions/${id}/cancel`
+      `/v1/money/billing/connected-subscriptions/${id2}/cancel`
     );
   }
   async listConnectedSubscriptions(params, options) {
@@ -6151,9 +6261,9 @@ var BillingService = class extends ServiceModule {
     void options;
     return this.retiredSurface("/v1/money/billing/transfers");
   }
-  async syncPaymentStatus(id, options) {
+  async syncPaymentStatus(id2, options) {
     void options;
-    return this.retiredSurface(`/v1/money/billing/payments/${id}/sync`);
+    return this.retiredSurface(`/v1/money/billing/payments/${id2}/sync`);
   }
   // --------------------------------------------------------------------------
   // Removed aliases (Phase 6 — billing-v2 retirement)
@@ -6294,8 +6404,8 @@ var AnalyticsService = class extends ServiceModule {
   async listFunnels() {
     return this._get("/funnels");
   }
-  async getFunnelConversions(id) {
-    return this._get(`/funnels/${pathSegment(id, "id")}/conversions`);
+  async getFunnelConversions(id2) {
+    return this._get(`/funnels/${pathSegment(id2, "id")}/conversions`);
   }
   // --------------------------------------------------------------------------
   // Custom Metrics
@@ -6357,48 +6467,48 @@ var FlagsService = class extends ServiceModule {
       options
     );
   }
-  async get(id, options) {
-    return this._get(`/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}`, options);
   }
   async create(data, params, options) {
     const path = this.withQuery("", { application_id: params?.applicationId });
     return this.post(path, data, options);
   }
-  async update(id, data, options) {
-    return this.patch(`/${pathSegment(id, "id")}`, data, options);
+  async update(id2, data, options) {
+    return this.patch(`/${pathSegment(id2, "id")}`, data, options);
   }
-  async archive(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async archive(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
-  async activate(id, options) {
-    return this.post(`/${pathSegment(id, "id")}/activate`, void 0, options);
+  async activate(id2, options) {
+    return this.post(`/${pathSegment(id2, "id")}/activate`, void 0, options);
   }
-  async deactivate(id, options) {
-    return this.post(`/${pathSegment(id, "id")}/deactivate`, void 0, options);
+  async deactivate(id2, options) {
+    return this.post(`/${pathSegment(id2, "id")}/deactivate`, void 0, options);
   }
-  async listRules(id, options) {
-    return this._get(`/${pathSegment(id, "id")}/rules`, options);
+  async listRules(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}/rules`, options);
   }
-  async createRule(id, data, options) {
-    return this.post(`/${pathSegment(id, "id")}/rules`, data, options);
+  async createRule(id2, data, options) {
+    return this.post(`/${pathSegment(id2, "id")}/rules`, data, options);
   }
-  async updateRule(id, data, options) {
-    return this.patch(`/rules/${pathSegment(id, "id")}`, data, options);
+  async updateRule(id2, data, options) {
+    return this.patch(`/rules/${pathSegment(id2, "id")}`, data, options);
   }
-  async deleteRule(id, options) {
-    return this.del(`/rules/${pathSegment(id, "id")}`, options);
+  async deleteRule(id2, options) {
+    return this.del(`/rules/${pathSegment(id2, "id")}`, options);
   }
-  async listVariants(id, options) {
-    return this._get(`/${pathSegment(id, "id")}/variants`, options);
+  async listVariants(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}/variants`, options);
   }
-  async createVariant(id, data, options) {
-    return this.post(`/${pathSegment(id, "id")}/variants`, data, options);
+  async createVariant(id2, data, options) {
+    return this.post(`/${pathSegment(id2, "id")}/variants`, data, options);
   }
-  async updateVariant(id, data, options) {
-    return this.patch(`/variants/${pathSegment(id, "id")}`, data, options);
+  async updateVariant(id2, data, options) {
+    return this.patch(`/variants/${pathSegment(id2, "id")}`, data, options);
   }
-  async deleteVariant(id, options) {
-    return this.del(`/variants/${pathSegment(id, "id")}`, options);
+  async deleteVariant(id2, options) {
+    return this.del(`/variants/${pathSegment(id2, "id")}`, options);
   }
   async listSegments(params, options) {
     return this._get(this.withQuery("/segments", { application_id: params?.applicationId }), options);
@@ -6410,24 +6520,24 @@ var FlagsService = class extends ServiceModule {
       options
     );
   }
-  async updateSegment(id, data, options) {
-    return this.patch(`/segments/${pathSegment(id, "id")}`, data, options);
+  async updateSegment(id2, data, options) {
+    return this.patch(`/segments/${pathSegment(id2, "id")}`, data, options);
   }
-  async deleteSegment(id, options) {
-    return this.del(`/segments/${pathSegment(id, "id")}`, options);
+  async deleteSegment(id2, options) {
+    return this.del(`/segments/${pathSegment(id2, "id")}`, options);
   }
-  async listEnvironments(id, options) {
-    return this._get(`/${pathSegment(id, "id")}/environments`, options);
+  async listEnvironments(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}/environments`, options);
   }
-  async upsertEnvironment(id, environment, data, options) {
+  async upsertEnvironment(id2, environment, data, options) {
     return this.put(
-      `/${pathSegment(id, "id")}/environments/${pathSegment(environment, "environment")}`,
+      `/${pathSegment(id2, "id")}/environments/${pathSegment(environment, "environment")}`,
       data,
       options
     );
   }
-  async listAudit(id, limit, options) {
-    return this._get(this.withQuery(`/${pathSegment(id, "id")}/audit`, { limit }), options);
+  async listAudit(id2, limit, options) {
+    return this._get(this.withQuery(`/${pathSegment(id2, "id")}/audit`, { limit }), options);
   }
 };
 
@@ -6471,18 +6581,18 @@ var CommunicationService = class extends ServiceModule {
   async unregisterPushToken(token, options) {
     return this.del(`/push/tokens/${pathSegment(token, "token")}`, options);
   }
-  async unregisterPushTokenById(id, options) {
-    const result = await this.del(`/push/tokens/by-id/${pathSegment(id, "id")}`, options);
+  async unregisterPushTokenById(id2, options) {
+    const result = await this.del(`/push/tokens/by-id/${pathSegment(id2, "id")}`, options);
     if (result.data && typeof result.data === "object" && !("id" in result.data)) {
       return { data: void 0, error: null };
     }
     return result;
   }
-  async associatePushTokenUserById(id, options) {
-    return this.put(`/push/tokens/by-id/${pathSegment(id, "id")}/user`, {}, options);
+  async associatePushTokenUserById(id2, options) {
+    return this.put(`/push/tokens/by-id/${pathSegment(id2, "id")}/user`, {}, options);
   }
-  async disassociatePushTokenUser(id, options) {
-    const result = await this.del(`/push/tokens/by-id/${pathSegment(id, "id")}/user`, options);
+  async disassociatePushTokenUser(id2, options) {
+    const result = await this.del(`/push/tokens/by-id/${pathSegment(id2, "id")}/user`, options);
     if (result.data && typeof result.data === "object" && !("id" in result.data)) {
       return { data: void 0, error: null };
     }
@@ -6521,8 +6631,8 @@ var CommunicationService = class extends ServiceModule {
   // --------------------------------------------------------------------------
   // Message Status
   // --------------------------------------------------------------------------
-  async getMessageStatus(id, options) {
-    return this._get(`/messages/${pathSegment(id, "id")}`, options);
+  async getMessageStatus(id2, options) {
+    return this._get(`/messages/${pathSegment(id2, "id")}`, options);
   }
   // --------------------------------------------------------------------------
   // Legacy methods (backward compat)
@@ -6584,8 +6694,8 @@ var NotificationsService = class extends ServiceModule {
   /**
    * Mark a single notification as read.
    */
-  async markRead(id, options) {
-    return this.patch(`/${pathSegment(id, "id")}/read`, void 0, options);
+  async markRead(id2, options) {
+    return this.patch(`/${pathSegment(id2, "id")}/read`, void 0, options);
   }
   /**
    * Mark all notifications as read.
@@ -6596,8 +6706,8 @@ var NotificationsService = class extends ServiceModule {
   /**
    * Dismiss a notification (soft delete).
    */
-  async dismiss(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async dismiss(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
 };
 
@@ -6906,26 +7016,26 @@ var SchedulerService = class extends ServiceModule {
   async listJobs(params, requestOptions) {
     return this._list("/jobs", params, requestOptions);
   }
-  async getJob(id, options) {
-    return this._get(`/jobs/${pathSegment(id, "id")}`, options);
+  async getJob(id2, options) {
+    return this._get(`/jobs/${pathSegment(id2, "id")}`, options);
   }
-  async updateJob(id, data, options) {
-    return this.patch(`/jobs/${pathSegment(id, "id")}`, data, options);
+  async updateJob(id2, data, options) {
+    return this.patch(`/jobs/${pathSegment(id2, "id")}`, data, options);
   }
-  async deleteJob(id, options) {
-    return this.del(`/jobs/${pathSegment(id, "id")}`, options);
+  async deleteJob(id2, options) {
+    return this.del(`/jobs/${pathSegment(id2, "id")}`, options);
   }
   // --------------------------------------------------------------------------
   // Job Control
   // --------------------------------------------------------------------------
-  async pauseJob(id, options) {
-    return this.post(`/jobs/${pathSegment(id, "id")}/pause`, void 0, options);
+  async pauseJob(id2, options) {
+    return this.post(`/jobs/${pathSegment(id2, "id")}/pause`, void 0, options);
   }
-  async resumeJob(id, options) {
-    return this.post(`/jobs/${pathSegment(id, "id")}/resume`, void 0, options);
+  async resumeJob(id2, options) {
+    return this.post(`/jobs/${pathSegment(id2, "id")}/resume`, void 0, options);
   }
-  async runNow(id, options) {
-    return this.post(`/jobs/${pathSegment(id, "id")}/run-now`, void 0, options);
+  async runNow(id2, options) {
+    return this.post(`/jobs/${pathSegment(id2, "id")}/run-now`, void 0, options);
   }
   // --------------------------------------------------------------------------
   // Execution History & Stats
@@ -7179,14 +7289,14 @@ var WorkspacesService = class extends ServiceModule {
   async mine(params, options) {
     return this._list("/mine", params, options);
   }
-  async get(id, options) {
-    return this._get(`/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}`, options);
   }
-  async update(id, data, options) {
-    return this.patch(`/${pathSegment(id, "id")}`, data, options);
+  async update(id2, data, options) {
+    return this.patch(`/${pathSegment(id2, "id")}`, data, options);
   }
-  async delete(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async delete(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
   // --------------------------------------------------------------------------
   // Members
@@ -7222,8 +7332,8 @@ var WorkspacesService = class extends ServiceModule {
   async acceptInvitation(token, options) {
     return this.post(`/invitations/${pathSegment(token, "token")}/accept`, void 0, options);
   }
-  async cancelInvitation(id, options) {
-    return this.del(`/invitations/${pathSegment(id, "id")}`, options);
+  async cancelInvitation(id2, options) {
+    return this.del(`/invitations/${pathSegment(id2, "id")}`, options);
   }
   // --------------------------------------------------------------------------
   // SSO (workspace-only)
@@ -7254,14 +7364,14 @@ var TeamsService = class extends ServiceModule {
   async mine(params, options) {
     return this._list("/mine", params, options);
   }
-  async get(id, options) {
-    return this._get(`/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}`, options);
   }
-  async update(id, data, options) {
-    return this.patch(`/${pathSegment(id, "id")}`, data, options);
+  async update(id2, data, options) {
+    return this.patch(`/${pathSegment(id2, "id")}`, data, options);
   }
-  async delete(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async delete(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
   // --------------------------------------------------------------------------
   // Members
@@ -7297,8 +7407,8 @@ var TeamsService = class extends ServiceModule {
   async acceptInvitation(token, options) {
     return this.post(`/invitations/${pathSegment(token, "token")}/accept`, void 0, options);
   }
-  async cancelInvitation(id, options) {
-    return this.del(`/invitations/${pathSegment(id, "id")}`, options);
+  async cancelInvitation(id2, options) {
+    return this.del(`/invitations/${pathSegment(id2, "id")}`, options);
   }
 };
 
@@ -7404,14 +7514,14 @@ var ListingsService = class extends ServiceModule {
   async create(data, options) {
     return this.post("", data, options);
   }
-  async get(id, options) {
-    return this._get(`/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}`, options);
   }
-  async update(id, data, options) {
-    return this.patch(`/${pathSegment(id, "id")}`, data, options);
+  async update(id2, data, options) {
+    return this.patch(`/${pathSegment(id2, "id")}`, data, options);
   }
-  async delete(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async delete(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
   async search(query, filters, options) {
     return this._get(this.withQuery("/search", { query, ...filters }), options);
@@ -7443,8 +7553,8 @@ var ListingsService = class extends ServiceModule {
     return this.search(query, filters);
   }
   /** @deprecated Use get() instead */
-  async getListing(id) {
-    return this.get(id);
+  async getListing(id2) {
+    return this.get(id2);
   }
 };
 
@@ -7475,8 +7585,8 @@ var CommunityMapsService = class extends ServiceModule {
   listFeatures(slug, query = {}, options) {
     return this._get(this.withQuery("/collections/" + segment(slug) + "/features", { ...query }), options);
   }
-  getFeature(slug, id, options) {
-    return this._get("/collections/" + segment(slug) + "/features/" + segment(id), options);
+  getFeature(slug, id2, options) {
+    return this._get("/collections/" + segment(slug) + "/features/" + segment(id2), options);
   }
   createSubmission(slug, data, options) {
     return this.post("/collections/" + segment(slug) + "/submissions", data, options);
@@ -7487,8 +7597,8 @@ var CommunityMapsService = class extends ServiceModule {
       options
     );
   }
-  updateOwnSubmission(slug, id, data, options) {
-    return this.post("/collections/" + segment(slug) + "/submissions/" + segment(id), data, options);
+  updateOwnSubmission(slug, id2, data, options) {
+    return this.post("/collections/" + segment(slug) + "/submissions/" + segment(id2), data, options);
   }
   uploadMedia(slug, submission, file, fields, options) {
     return this._upload(
@@ -7555,8 +7665,8 @@ var CommunityMapsEditorialService = class _CommunityMapsEditorialService extends
     this.applicationId = applicationId;
     this.basePath = "/v1/knowledge/community-maps/manage";
   }
-  forApplication(id) {
-    return new _CommunityMapsEditorialService(this.client, id);
+  forApplication(id2) {
+    return new _CommunityMapsEditorialService(this.client, id2);
   }
   path(path, query = {}) {
     return this.withQuery(path, { ...query, ...this.applicationId ? { application_id: this.applicationId } : {} });
@@ -7570,30 +7680,30 @@ var CommunityMapsEditorialService = class _CommunityMapsEditorialService extends
   listCollections(query = {}, options) {
     return this._get(this.path("/collections", { ...query }), options);
   }
-  getCollection(id, options) {
-    return this._get(this.path("/collections/" + segment(id)), options);
+  getCollection(id2, options) {
+    return this._get(this.path("/collections/" + segment(id2)), options);
   }
   createCollection(data, options) {
     return this.post(this.path("/collections"), data, options);
   }
-  updateCollection(id, data, options) {
-    return this.put(this.path("/collections/" + segment(id)), data, options);
+  updateCollection(id2, data, options) {
+    return this.put(this.path("/collections/" + segment(id2)), data, options);
   }
   listFeatures(collection, query = {}, options) {
     return this._get(this.path("/collections/" + segment(collection) + "/features", { ...query }), options);
   }
-  getFeature(collection, id, options) {
-    return this._get(this.path("/collections/" + segment(collection) + "/features/" + segment(id)), options);
+  getFeature(collection, id2, options) {
+    return this._get(this.path("/collections/" + segment(collection) + "/features/" + segment(id2)), options);
   }
   createFeature(collection, data, options) {
     return this.post(this.path("/collections/" + segment(collection) + "/features"), data, options);
   }
-  updateFeature(collection, id, data, options) {
-    return this.put(this.path("/collections/" + segment(collection) + "/features/" + segment(id)), data, options);
+  updateFeature(collection, id2, data, options) {
+    return this.put(this.path("/collections/" + segment(collection) + "/features/" + segment(id2)), data, options);
   }
-  featureCommand(collection, id, data, options) {
+  featureCommand(collection, id2, data, options) {
     return this.post(
-      this.path("/collections/" + segment(collection) + "/features/" + segment(id) + "/commands"),
+      this.path("/collections/" + segment(collection) + "/features/" + segment(id2) + "/commands"),
       data,
       options
     );
@@ -7601,9 +7711,9 @@ var CommunityMapsEditorialService = class _CommunityMapsEditorialService extends
   listSubmissions(collection, query = {}, options) {
     return this._get(this.path("/collections/" + segment(collection) + "/submissions", { ...query }), options);
   }
-  reviewSubmission(collection, id, data, options) {
+  reviewSubmission(collection, id2, data, options) {
     return this.post(
-      this.path("/collections/" + segment(collection) + "/submissions/" + segment(id) + "/commands"),
+      this.path("/collections/" + segment(collection) + "/submissions/" + segment(id2) + "/commands"),
       data,
       options
     );
@@ -7617,9 +7727,9 @@ var CommunityMapsEditorialService = class _CommunityMapsEditorialService extends
   listReports(collection, query = {}, options) {
     return this._get(this.path("/collections/" + segment(collection) + "/reports", { ...query }), options);
   }
-  reviewReport(collection, id, data, options) {
+  reviewReport(collection, id2, data, options) {
     return this.post(
-      this.path("/collections/" + segment(collection) + "/reports/" + segment(id) + "/commands"),
+      this.path("/collections/" + segment(collection) + "/reports/" + segment(id2) + "/commands"),
       data,
       options
     );
@@ -7627,8 +7737,8 @@ var CommunityMapsEditorialService = class _CommunityMapsEditorialService extends
   listMedia(collection, query = {}, options) {
     return this._get(this.path("/collections/" + segment(collection) + "/media", { ...query }), options);
   }
-  reviewMedia(collection, id, data, options) {
-    return this.put(this.path("/collections/" + segment(collection) + "/media/" + segment(id)), data, options);
+  reviewMedia(collection, id2, data, options) {
+    return this.put(this.path("/collections/" + segment(collection) + "/media/" + segment(id2)), data, options);
   }
   inviteView(collection, data, options) {
     return this.post(this.path("/collections/" + segment(collection) + "/views"), data, options);
@@ -7636,8 +7746,8 @@ var CommunityMapsEditorialService = class _CommunityMapsEditorialService extends
   listViews(query = {}, options) {
     return this._get(this.path("/views", { ...query }), options);
   }
-  acceptView(id, data, options) {
-    return this.put(this.path("/views/" + segment(id)), data, options);
+  acceptView(id2, data, options) {
+    return this.put(this.path("/views/" + segment(id2)), data, options);
   }
   revokeView(collection, view, options) {
     return this.del(this.path("/collections/" + segment(collection) + "/views/" + segment(view)), options);
@@ -7753,9 +7863,9 @@ function applyIntelligenceChanges(current, changes, now = Date.now()) {
     else if (item.record.id !== item.id) throw new Error("Intelligence change identity mismatch");
     else if (!next.has(item.id) || next.get(item.id).revision <= item.record.revision) next.set(item.id, item.record);
   }
-  for (const [id, record] of next) {
+  for (const [id2, record] of next) {
     const expiry = Date.parse(record.refresh_after);
-    if (record.contract_version !== "basenews/1" || !Number.isFinite(expiry) || expiry <= now) next.delete(id);
+    if (record.contract_version !== "basenews/1" || !Number.isFinite(expiry) || expiry <= now) next.delete(id2);
   }
   return { scope: current.scope, sequence: sequence.toString(), records: next };
 }
@@ -7772,17 +7882,17 @@ var PollsService = class extends ServiceModule {
   async list(params, options) {
     return this._get(this.withQuery("/manage", params), options);
   }
-  async get(id, options) {
-    return this._get(`/manage/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/manage/${pathSegment(id2, "id")}`, options);
   }
-  async update(id, data, options) {
-    return this.patch(`/manage/${pathSegment(id, "id")}`, data, options);
+  async update(id2, data, options) {
+    return this.patch(`/manage/${pathSegment(id2, "id")}`, data, options);
   }
-  async publish(id, options) {
-    return this.post(`/manage/${pathSegment(id, "id")}/publish`, {}, options);
+  async publish(id2, options) {
+    return this.post(`/manage/${pathSegment(id2, "id")}/publish`, {}, options);
   }
-  async close(id, options) {
-    return this.post(`/manage/${pathSegment(id, "id")}/close`, {}, options);
+  async close(id2, options) {
+    return this.post(`/manage/${pathSegment(id2, "id")}/close`, {}, options);
   }
   async listPublic(params, options) {
     return this._get(this.withQuery("/public", params), options);
@@ -8099,14 +8209,14 @@ var WebhooksService = class extends ServiceModule {
   async list(options) {
     return this._get("", options);
   }
-  async get(id, options) {
-    return this._get(`/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}`, options);
   }
-  async update(id, data, options) {
-    return this.patch(`/${pathSegment(id, "id")}`, data, options);
+  async update(id2, data, options) {
+    return this.patch(`/${pathSegment(id2, "id")}`, data, options);
   }
-  async delete(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async delete(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
   async listEvents(options) {
     return this._get("/events", options);
@@ -8120,8 +8230,8 @@ var WebhooksService = class extends ServiceModule {
     return this.list();
   }
   /** @deprecated Use delete() instead */
-  async deleteWebhook(id) {
-    return this.delete(id);
+  async deleteWebhook(id2) {
+    return this.delete(id2);
   }
 };
 
@@ -8224,20 +8334,20 @@ var PhotoService = class extends ServiceModule {
   async transform(photoId, transformations, options) {
     return this.post(`/${pathSegment(photoId, "photoId")}/transform`, transformations, options);
   }
-  async get(id, options) {
-    return this._get(`/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}`, options);
   }
-  async delete(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async delete(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
   async getPresets(options) {
     return this._get("/presets", options);
   }
-  async getManifest(id, params, options) {
-    return this._get(this.withQuery(`/${pathSegment(id, "id")}/manifest`, params), options);
+  async getManifest(id2, params, options) {
+    return this._get(this.withQuery(`/${pathSegment(id2, "id")}/manifest`, params), options);
   }
-  async getPublicManifest(id, params, options) {
-    return this._get(this.withQuery(`/public/${pathSegment(id, "id")}/manifest`, params), options);
+  async getPublicManifest(id2, params, options) {
+    return this._get(this.withQuery(`/public/${pathSegment(id2, "id")}/manifest`, params), options);
   }
   /**
    * Build an absolute URL for the on-demand transform endpoint.
@@ -8483,8 +8593,8 @@ var PhotoService = class extends ServiceModule {
     return this.transform(photoId, transformations);
   }
   /** @deprecated Use get() instead */
-  async getPhoto(id) {
-    return this.get(id);
+  async getPhoto(id2) {
+    return this.get(id2);
   }
 };
 
@@ -9165,8 +9275,8 @@ var TtsService = class extends ServiceModule {
       options
     );
   }
-  async getJob(id, options) {
-    return this._get(`/jobs/${pathSegment(id, "id")}`, options);
+  async getJob(id2, options) {
+    return this._get(`/jobs/${pathSegment(id2, "id")}`, options);
   }
   async listVoices(params, options) {
     return this._get(this.withQuery("/voices", { provider: params?.provider }), options);
@@ -9182,14 +9292,14 @@ var DeadLetterApi = class extends ServiceModule {
   async list(options) {
     return this._get("", options);
   }
-  async get(id, options) {
-    return this._get(`/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/${pathSegment(id2, "id")}`, options);
   }
-  async retry(id, options) {
-    return this.post(`/${pathSegment(id, "id")}/retry`, void 0, options);
+  async retry(id2, options) {
+    return this.post(`/${pathSegment(id2, "id")}/retry`, void 0, options);
   }
-  async delete(id, options) {
-    return this.del(`/${pathSegment(id, "id")}`, options);
+  async delete(id2, options) {
+    return this.del(`/${pathSegment(id2, "id")}`, options);
   }
 };
 var QueueService = class extends ServiceModule {
@@ -9201,8 +9311,8 @@ var QueueService = class extends ServiceModule {
   async enqueue(data, options) {
     return this.post("/jobs", data, options);
   }
-  async getJob(id, options) {
-    return this._get(`/jobs/${pathSegment(id, "id")}`, options);
+  async getJob(id2, options) {
+    return this._get(`/jobs/${pathSegment(id2, "id")}`, options);
   }
 };
 
@@ -9283,11 +9393,11 @@ var ComplianceService = class extends ServiceModule {
   async listDataSubjectRequests(params, requestOptions) {
     return this._get(`/dsr${this.qs(params)}`, requestOptions);
   }
-  async getDataSubjectRequest(id, options) {
-    return this._get(`/dsr/${pathSegment(id, "id")}`, options);
+  async getDataSubjectRequest(id2, options) {
+    return this._get(`/dsr/${pathSegment(id2, "id")}`, options);
   }
-  async updateDsrStatus(id, data, options) {
-    return this.put(`/dsr/${pathSegment(id, "id")}/status`, data, options);
+  async updateDsrStatus(id2, data, options) {
+    return this.put(`/dsr/${pathSegment(id2, "id")}/status`, data, options);
   }
   async createDsrAction(dsrId, data, options) {
     return this.post(`/dsr/${pathSegment(dsrId, "dsrId")}/actions`, data, options);
@@ -9302,11 +9412,11 @@ var ComplianceService = class extends ServiceModule {
   async listBreaches(params, requestOptions) {
     return this._get(`/breaches${this.qs(params)}`, requestOptions);
   }
-  async getBreach(id, options) {
-    return this._get(`/breaches/${pathSegment(id, "id")}`, options);
+  async getBreach(id2, options) {
+    return this._get(`/breaches/${pathSegment(id2, "id")}`, options);
   }
-  async updateBreach(id, data, options) {
-    return this.put(`/breaches/${pathSegment(id, "id")}`, data, options);
+  async updateBreach(id2, data, options) {
+    return this.put(`/breaches/${pathSegment(id2, "id")}`, data, options);
   }
   // --- Retention Policies ---
   async listRetentionPolicies(options) {
@@ -9322,11 +9432,11 @@ var ComplianceService = class extends ServiceModule {
   async listProcessingActivities(params, requestOptions) {
     return this._get(`/processing-activities${this.qs(params)}`, requestOptions);
   }
-  async getProcessingActivity(id, options) {
-    return this._get(`/processing-activities/${pathSegment(id, "id")}`, options);
+  async getProcessingActivity(id2, options) {
+    return this._get(`/processing-activities/${pathSegment(id2, "id")}`, options);
   }
-  async updateProcessingActivity(id, data, options) {
-    return this.put(`/processing-activities/${pathSegment(id, "id")}`, data, options);
+  async updateProcessingActivity(id2, data, options) {
+    return this.put(`/processing-activities/${pathSegment(id2, "id")}`, data, options);
   }
 };
 
@@ -9383,8 +9493,8 @@ var IdentityService = class extends ServiceModule {
   async listApiKeys(options) {
     return this._get("/api-keys", options);
   }
-  async revokeApiKey(id, options) {
-    return this.del(`/api-keys/${pathSegment(id, "id")}`, options);
+  async revokeApiKey(id2, options) {
+    return this.del(`/api-keys/${pathSegment(id2, "id")}`, options);
   }
   /**
    * Explicitly link an anonymous_id to the current authenticated user.
@@ -9426,14 +9536,14 @@ var FlagContentService = class extends ServiceModule {
   async checkFlag(params, requestOptions) {
     return this._get(this.withQuery("/flags/check", params), requestOptions);
   }
-  async getFlag(id, options) {
-    return this._get(`/flags/${pathSegment(id, "id")}`, options);
+  async getFlag(id2, options) {
+    return this._get(`/flags/${pathSegment(id2, "id")}`, options);
   }
   async submitAppeal(data, options) {
     return this.post("/appeals", data, options);
   }
-  async getAppeal(id, options) {
-    return this._get(`/appeals/${pathSegment(id, "id")}`, options);
+  async getAppeal(id2, options) {
+    return this._get(`/appeals/${pathSegment(id2, "id")}`, options);
   }
 };
 
@@ -9519,11 +9629,11 @@ var AgentAuthService = class extends ServiceModule {
   async createToken(data, options) {
     return this.post("/agent-tokens", data, options);
   }
-  async revokeToken(id, options) {
-    return this.del(`/agent-tokens/${pathSegment(id, "id")}`, options);
+  async revokeToken(id2, options) {
+    return this.del(`/agent-tokens/${pathSegment(id2, "id")}`, options);
   }
-  async rotateToken(id, options) {
-    return this.post(`/agent-tokens/${pathSegment(id, "id")}/rotate`, void 0, options);
+  async rotateToken(id2, options) {
+    return this.post(`/agent-tokens/${pathSegment(id2, "id")}/rotate`, void 0, options);
   }
   async exchangeToken(data, options) {
     return this.post("/agent-tokens/exchange", data, options);
@@ -9534,8 +9644,8 @@ var AgentAuthService = class extends ServiceModule {
   async addSigningKey(data, options) {
     return this.post("/agent-signing-keys", data, options);
   }
-  async revokeSigningKey(id, options) {
-    return this.del(`/agent-signing-keys/${pathSegment(id, "id")}`, options);
+  async revokeSigningKey(id2, options) {
+    return this.del(`/agent-signing-keys/${pathSegment(id2, "id")}`, options);
   }
   async getProfile(options) {
     return this._get("/agent-profile", options);
@@ -9561,8 +9671,8 @@ var AgentsService = class extends ServiceModule {
   async registerAgent(data, options) {
     return this.post("/register-agent", data, options);
   }
-  async deactivateAgent(id, options) {
-    return this.post(`/agents/${pathSegment(id, "id")}/deactivate`, void 0, options);
+  async deactivateAgent(id2, options) {
+    return this.post(`/agents/${pathSegment(id2, "id")}/deactivate`, void 0, options);
   }
   // Agent CRUD
   async create(data, options) {
@@ -9571,17 +9681,17 @@ var AgentsService = class extends ServiceModule {
   async list(params, options) {
     return this._list("/agents", params, options);
   }
-  async get(id, options) {
-    return this._get(`/agents/${pathSegment(id, "id")}`, options);
+  async get(id2, options) {
+    return this._get(`/agents/${pathSegment(id2, "id")}`, options);
   }
-  async update(id, data, options) {
-    return this.patch(`/agents/${pathSegment(id, "id")}`, data, options);
+  async update(id2, data, options) {
+    return this.patch(`/agents/${pathSegment(id2, "id")}`, data, options);
   }
-  async remove(id, options) {
-    return this.del(`/agents/${pathSegment(id, "id")}`, options);
+  async remove(id2, options) {
+    return this.del(`/agents/${pathSegment(id2, "id")}`, options);
   }
-  async setDefaultWorkspace(id, data, options) {
-    return this.post(`/agents/${pathSegment(id, "id")}/set-default-workspace`, data, options);
+  async setDefaultWorkspace(id2, data, options) {
+    return this.post(`/agents/${pathSegment(id2, "id")}/set-default-workspace`, data, options);
   }
   // Runtime Templates
   async createTemplate(data, options) {
@@ -9590,17 +9700,17 @@ var AgentsService = class extends ServiceModule {
   async listTemplates(params, options) {
     return this._list("/runtime-templates", params, options);
   }
-  async getTemplate(id, options) {
+  async getTemplate(id2, options) {
     return this._get(
-      `/runtime-templates/${pathSegment(id, "id")}`,
+      `/runtime-templates/${pathSegment(id2, "id")}`,
       options
     );
   }
-  async createTemplateVersion(id, data, options) {
-    return this.post(`/runtime-templates/${pathSegment(id, "id")}/versions`, data, options);
+  async createTemplateVersion(id2, data, options) {
+    return this.post(`/runtime-templates/${pathSegment(id2, "id")}/versions`, data, options);
   }
-  async listTemplateVersions(id, options) {
-    return this._get(`/runtime-templates/${pathSegment(id, "id")}/versions`, options);
+  async listTemplateVersions(id2, options) {
+    return this._get(`/runtime-templates/${pathSegment(id2, "id")}/versions`, options);
   }
   // Workspaces
   async createWorkspace(data, options) {
@@ -9609,11 +9719,11 @@ var AgentsService = class extends ServiceModule {
   async listWorkspaces(params, options) {
     return this._list("/workspaces", params, options);
   }
-  async getWorkspace(id, options) {
-    return this._get(`/workspaces/${pathSegment(id, "id")}`, options);
+  async getWorkspace(id2, options) {
+    return this._get(`/workspaces/${pathSegment(id2, "id")}`, options);
   }
-  async updateWorkspace(id, data, options) {
-    return this.patch(`/workspaces/${pathSegment(id, "id")}`, data, options);
+  async updateWorkspace(id2, data, options) {
+    return this.patch(`/workspaces/${pathSegment(id2, "id")}`, data, options);
   }
   async addOsAccount(workspaceId, data, options) {
     return this.post(`/workspaces/${pathSegment(workspaceId, "workspaceId")}/os-accounts`, data, options);
@@ -9636,11 +9746,11 @@ var AgentProjectsService = class extends ServiceModule {
   async listProjects(params, options) {
     return this._list("/projects", params, options);
   }
-  async getProject(id, applicationId, options) {
-    return this._get(this.withAppId(`/projects/${pathSegment(id, "id")}`, applicationId), options);
+  async getProject(id2, applicationId, options) {
+    return this._get(this.withAppId(`/projects/${pathSegment(id2, "id")}`, applicationId), options);
   }
-  async updateProject(id, data, applicationId, options) {
-    return this.patch(this.withAppId(`/projects/${pathSegment(id, "id")}`, applicationId), data, options);
+  async updateProject(id2, data, applicationId, options) {
+    return this.patch(this.withAppId(`/projects/${pathSegment(id2, "id")}`, applicationId), data, options);
   }
   // Members (use auth user_id)
   async addMember(projectId, data, applicationId, options) {
@@ -9688,11 +9798,11 @@ var AgentProjectsService = class extends ServiceModule {
   async listTasks(projectId, params, options) {
     return this._list(`/projects/${pathSegment(projectId, "projectId")}/tasks`, params, options);
   }
-  async getTask(id, applicationId, options) {
-    return this._get(this.withAppId(`/tasks/${pathSegment(id, "id")}`, applicationId), options);
+  async getTask(id2, applicationId, options) {
+    return this._get(this.withAppId(`/tasks/${pathSegment(id2, "id")}`, applicationId), options);
   }
-  async updateTask(id, data, applicationId, options) {
-    return this.patch(this.withAppId(`/tasks/${pathSegment(id, "id")}`, applicationId), data, options);
+  async updateTask(id2, data, applicationId, options) {
+    return this.patch(this.withAppId(`/tasks/${pathSegment(id2, "id")}`, applicationId), data, options);
   }
   async reorderTasks(projectId, taskIds, applicationId, options) {
     return this.post(
@@ -9839,21 +9949,21 @@ var AgentProjectsService = class extends ServiceModule {
     );
     return { data: result.data?.grants ?? result.data ?? [], error: result.error };
   }
-  async getGrant(id, options) {
-    return this._get(`/project-grants/${pathSegment(id, "id")}`, options);
+  async getGrant(id2, options) {
+    return this._get(`/project-grants/${pathSegment(id2, "id")}`, options);
   }
   /** Public endpoint — no auth required. Returns masked email + project name. */
-  async getGrantInfo(id, options) {
-    return this._get(`/project-grants/${pathSegment(id, "id")}/info`, { skipAuth: true, ...options });
+  async getGrantInfo(id2, options) {
+    return this._get(`/project-grants/${pathSegment(id2, "id")}/info`, { skipAuth: true, ...options });
   }
-  async revokeGrant(id, options) {
-    return this.del(`/project-grants/${pathSegment(id, "id")}`, options);
+  async revokeGrant(id2, options) {
+    return this.del(`/project-grants/${pathSegment(id2, "id")}`, options);
   }
-  async resendGrantInvitation(id, data, options) {
-    return this.post(`/project-grants/${pathSegment(id, "id")}/resend`, data, options);
+  async resendGrantInvitation(id2, data, options) {
+    return this.post(`/project-grants/${pathSegment(id2, "id")}/resend`, data, options);
   }
-  async redeemGrant(id, options) {
-    return this.post(`/project-grants/${pathSegment(id, "id")}/redeem`, void 0, options);
+  async redeemGrant(id2, options) {
+    return this.post(`/project-grants/${pathSegment(id2, "id")}/redeem`, void 0, options);
   }
 };
 
@@ -9870,8 +9980,8 @@ var AgentToolsService = class extends ServiceModule {
   async listTools(params, options) {
     return this._list("/tools", params, options);
   }
-  async getTool(id, options) {
-    return this._get(`/tools/${pathSegment(id, "id")}`, options);
+  async getTool(id2, options) {
+    return this._get(`/tools/${pathSegment(id2, "id")}`, options);
   }
   async createCapability(toolId, data, options) {
     return this.post(`/tools/${pathSegment(toolId, "toolId")}/capabilities`, data, options);
@@ -9886,8 +9996,8 @@ var AgentToolsService = class extends ServiceModule {
   async listIntegrations(params, options) {
     return this._list("/tool-integrations", params, options);
   }
-  async updateIntegration(id, data, options) {
-    return this.patch(`/tool-integrations/${pathSegment(id, "id")}`, data, options);
+  async updateIntegration(id2, data, options) {
+    return this.patch(`/tool-integrations/${pathSegment(id2, "id")}`, data, options);
   }
   // Credentials
   async createCredential(data, options) {
@@ -9896,8 +10006,8 @@ var AgentToolsService = class extends ServiceModule {
   async listCredentials(params, options) {
     return this._list("/credentials", params, options);
   }
-  async updateCredential(id, data, options) {
-    return this.patch(`/credentials/${pathSegment(id, "id")}`, data, options);
+  async updateCredential(id2, data, options) {
+    return this.patch(`/credentials/${pathSegment(id2, "id")}`, data, options);
   }
   async createScope(credentialId, data, options) {
     return this.post(
@@ -9916,8 +10026,8 @@ var AgentToolsService = class extends ServiceModule {
   async listEntitlements(params, options) {
     return this._list("/agent-tool-entitlements", params, options);
   }
-  async revokeEntitlement(id, options) {
-    return this.del(`/agent-tool-entitlements/${pathSegment(id, "id")}`, options);
+  async revokeEntitlement(id2, options) {
+    return this.del(`/agent-tool-entitlements/${pathSegment(id2, "id")}`, options);
   }
   async authorizeAction(data, options) {
     return this.post("/authorize-action", data, options);
@@ -9958,8 +10068,8 @@ var AgentModelsService = class extends ServiceModule {
   async listModels(params, options) {
     return this._list("/models", params, options);
   }
-  async getModel(id, options) {
-    return this._get(`/models/${pathSegment(id, "id")}`, options);
+  async getModel(id2, options) {
+    return this._get(`/models/${pathSegment(id2, "id")}`, options);
   }
   async createPricing(modelId, data, options) {
     return this.post(`/models/${pathSegment(modelId, "modelId")}/pricing`, data, options);
@@ -9974,8 +10084,8 @@ var AgentModelsService = class extends ServiceModule {
   async listEntitlements(params, options) {
     return this._list("/model-entitlements", params, options);
   }
-  async deleteEntitlement(id, options) {
-    return this.del(`/model-entitlements/${pathSegment(id, "id")}`, options);
+  async deleteEntitlement(id2, options) {
+    return this.del(`/model-entitlements/${pathSegment(id2, "id")}`, options);
   }
   // Usage & Reporting
   async recordUsage(data, options) {
@@ -10005,14 +10115,14 @@ var AgentSessionsService = class extends ServiceModule {
   async listSessions(params, options) {
     return this._list("/sessions", params, options);
   }
-  async getSession(id, options) {
-    return this._get(`/sessions/${pathSegment(id, "id")}`, options);
+  async getSession(id2, options) {
+    return this._get(`/sessions/${pathSegment(id2, "id")}`, options);
   }
-  async startSession(id, options) {
-    return this.post(`/sessions/${pathSegment(id, "id")}/start`, void 0, options);
+  async startSession(id2, options) {
+    return this.post(`/sessions/${pathSegment(id2, "id")}/start`, void 0, options);
   }
-  async endSession(id, data, options) {
-    return this.post(`/sessions/${pathSegment(id, "id")}/end`, data, options);
+  async endSession(id2, data, options) {
+    return this.post(`/sessions/${pathSegment(id2, "id")}/end`, data, options);
   }
   // Logs
   async appendLog(sessionId, data, options) {
@@ -10144,6 +10254,11 @@ var ScaleMule = class {
   }
   constructor(config) {
     this._client = new ScaleMuleClient(config);
+    this.health = { veterinary: new PrivateRecordsService(this._client, "health/veterinary") };
+    this.insurance = {
+      policies: new PrivateRecordsService(this._client, "insurance/policies"),
+      claims: new PrivateRecordsService(this._client, "insurance/claims")
+    };
     this.auth = new AuthService(this._client);
     this.storage = new StorageService(this._client);
     this.realtime = new RealtimeService(this._client);
@@ -10308,8 +10423,8 @@ var ScaleMule = class {
     return this._client.getApplicationId();
   }
   /** Set the active workspace context. All subsequent requests include this as x-sm-workspace-id. */
-  setWorkspaceContext(id) {
-    this._client.setWorkspaceContext(id);
+  setWorkspaceContext(id2) {
+    this._client.setWorkspaceContext(id2);
   }
   /** Get the current workspace ID, or null. */
   getWorkspaceId() {
@@ -10379,6 +10494,7 @@ var index_default = ScaleMule;
   PermissionsService,
   PhotoService,
   PollsService,
+  PrivateRecordsService,
   QueueService,
   RealtimeService,
   ReferralsService,
@@ -10436,6 +10552,7 @@ var index_default = ScaleMule;
   pollSharePercent,
   pollVoterKey,
   prepareCommunityMapAttachment,
+  privateCommandId,
   readAnonymousId,
   resolveStrategy,
   startMediaCapture,
