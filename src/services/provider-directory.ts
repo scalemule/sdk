@@ -56,6 +56,7 @@ export interface CareThread {
   provider: boolean;
   starts?: number | null;
   ends?: number | null;
+  hold_until?: number | null;
   reviewed: boolean;
   blocked: boolean;
   messages: { from_provider: boolean; body: string; sent: number }[];
