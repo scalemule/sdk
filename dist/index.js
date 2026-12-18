@@ -7168,7 +7168,10 @@ var ProviderDirectoryService = class extends ServiceModule {
     return this.post("/actions", input, options);
   }
   reviewQueue(after, options) {
-    return this._get("/review" + directoryQuery({ after }), options);
+    return this._get(
+      "/review" + directoryQuery({ after }),
+      options
+    );
   }
   reviewedPages(after, options) {
     return this._get(

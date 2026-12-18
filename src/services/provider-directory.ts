@@ -53,9 +53,9 @@ export type ProviderAction = { key: string } & (
   | (PageVersion & { action: 'report'; reason: CareReport })
 );
 export type ProviderReview = PageVersion & { key: string; evidence_ref: string } & (
-  | { action: 'approve'; verification_method: 'live_demonstration' | 'independent_challenge' }
-  | { action: 'reject' | 'hold' | 'release' | 'dismiss'; verification_method?: never }
-);
+    | { action: 'approve'; verification_method: 'live_demonstration' | 'independent_challenge' }
+    | { action: 'reject' | 'hold' | 'release' | 'dismiss'; verification_method?: never }
+  );
 function directoryQuery(filter: ProviderFilters) {
   const params = new URLSearchParams();
   for (const key of ['id', 'town', 'service', 'new_clients', 'after'] as const) {
@@ -92,11 +92,15 @@ export class ProviderDirectoryService extends ServiceModule {
     return this.post<PageVersion>('/actions', input, options);
   }
   reviewQueue(after?: string, options?: RequestOptions) {
-    return this._get<Array<{ page: ProviderDraft; reasons: CareReport[] }>>('/review' + directoryQuery({ after }), options);
+    return this._get<Array<{ page: ProviderDraft; reasons: CareReport[] }>>(
+      '/review' + directoryQuery({ after }),
+      options
+    );
   }
   reviewedPages(after?: string, options?: RequestOptions) {
     return this._get<Array<{ page: ProviderDraft; reasons: CareReport[] }>>(
-      '/review?approved=true' + (after ? '&after=' + encodeURIComponent(after) : ''), options,
+      '/review?approved=true' + (after ? '&after=' + encodeURIComponent(after) : ''),
+      options
     );
   }
   moderate(input: ProviderReview, options?: RequestOptions) {
