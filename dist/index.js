@@ -361,6 +361,7 @@ __export(index_exports, {
   PhotoService: () => PhotoService,
   PollsService: () => PollsService,
   PrivateRecordsService: () => PrivateRecordsService,
+  ProviderDirectoryService: () => ProviderDirectoryService,
   QueueService: () => QueueService,
   RealtimeService: () => RealtimeService,
   ReferralsService: () => ReferralsService,
@@ -7129,6 +7130,60 @@ var AiService = class {
   }
 };
 
+// src/services/provider-directory.ts
+function directoryQuery(filter) {
+  const params = new URLSearchParams();
+  for (const key of ["id", "town", "service", "new_clients", "after"]) {
+    const value = filter[key];
+    if (value !== void 0) params.set(key, String(value));
+  }
+  return params.size ? "?" + params.toString() : "";
+}
+var ProviderDirectoryService = class extends ServiceModule {
+  constructor() {
+    super(...arguments);
+    this.basePath = "/v1/providers/directory";
+  }
+  policy(options) {
+    return this._get("/policy", options);
+  }
+  configure(policy, key, evidence_ref, options) {
+    return this.post("/policy", { policy, key, evidence_ref }, options);
+  }
+  search(filters = {}, options) {
+    return this._get(directoryQuery(filters), options);
+  }
+  saved(filters = {}, options) {
+    return this._get("/saved" + directoryQuery(filters), options);
+  }
+  mine(options) {
+    return this._get("/mine", options);
+  }
+  resolve(page, channel, options) {
+    const params = new URLSearchParams({ id: page.id, revision: String(page.revision), channel });
+    return this._get("/resolve?" + params.toString(), options);
+  }
+  /** Reuse the same key for an uncertain result. Never mint a second key on retry. */
+  act(input, options) {
+    return this.post("/actions", input, options);
+  }
+  reviewQueue(after, options) {
+    return this._get(
+      "/review" + directoryQuery({ after }),
+      options
+    );
+  }
+  reviewedPages(after, options) {
+    return this._get(
+      "/review?approved=true" + (after ? "&after=" + encodeURIComponent(after) : ""),
+      options
+    );
+  }
+  moderate(input, options) {
+    return this.post("/review", input, options);
+  }
+};
+
 // src/services/bookings.ts
 var BookingsService = class extends ServiceModule {
   constructor() {
@@ -10278,6 +10333,7 @@ var ScaleMule = class {
     this.notifications = new NotificationsService(this._client);
     this.scheduler = new SchedulerService(this._client);
     this.decisions = new DecisionsService(this._client);
+    this.providerDirectory = new ProviderDirectoryService(this._client);
     this.bookings = new BookingsService(this._client);
     this.permissions = new PermissionsService(this._client);
     this.workspaces = new WorkspacesService(this._client);
@@ -10495,6 +10551,7 @@ var index_default = ScaleMule;
   PhotoService,
   PollsService,
   PrivateRecordsService,
+  ProviderDirectoryService,
   QueueService,
   RealtimeService,
   ReferralsService,
