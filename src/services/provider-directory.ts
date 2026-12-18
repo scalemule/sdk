@@ -2,7 +2,13 @@ import { ServiceModule } from '../service';
 import type { RequestOptions } from '../types';
 
 export type CareService =
-  'boarding' | 'daycare' | 'house_sitting' | 'drop_in' | 'dog_walking' | 'training' | 'grooming';
+  | 'boarding'
+  | 'daycare'
+  | 'house_sitting'
+  | 'drop_in'
+  | 'dog_walking'
+  | 'training'
+  | 'grooming';
 export type CareChannel = 'rover' | 'wag';
 export type CareReport = 'identity' | 'unsafe' | 'incorrect' | 'link';
 export interface DirectoryPolicy {
