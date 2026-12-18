@@ -1,17 +1,103 @@
 import { ServiceModule } from '../service';
 import type { RequestOptions } from '../types';
 
-export type CareService = 'boarding' | 'daycare' | 'house_sitting' | 'drop_in' | 'dog_walking';
+export type CareService =
+  | 'boarding'
+  | 'daycare'
+  | 'house_sitting'
+  | 'drop_in'
+  | 'dog_walking'
+  | 'training'
+  | 'grooming';
 export type CareChannel = 'rover' | 'wag';
 export type CareReport = 'identity' | 'unsafe' | 'incorrect' | 'link';
 export interface DirectoryPolicy {
   revision: number;
   accepting: boolean;
+  direct?: boolean;
   published: boolean;
   rover: boolean;
   wag: boolean;
 }
+export interface CareRate {
+  service: CareService;
+  cents: number;
+  active: boolean;
+}
+export interface CareProfile {
+  kind: 'individual' | 'facility' | 'business';
+  experience: number;
+  qualifications: string;
+  environment: string;
+  rates: CareRate[];
+  direct: boolean;
+  photo_id?: string | null;
+}
+export interface CareSlot {
+  id: string;
+  service: CareService | 'meet';
+  starts: number;
+  ends: number;
+  capacity: number;
+  revision: number;
+}
+export interface CareCalendar {
+  slots: CareSlot[];
+  reviews: { service: CareService; stars: number; highlight: string }[];
+}
+export interface CareThread {
+  id: string;
+  page: string;
+  service: CareSlot['service'];
+  kind: 'meet' | 'inquiry' | 'booking';
+  state: string;
+  cents: number;
+  pets: number;
+  provider: boolean;
+  starts?: number | null;
+  ends?: number | null;
+  hold_until?: number | null;
+  reviewed: boolean;
+  blocked: boolean;
+  messages: { from_provider: boolean; body: string; sent: number }[];
+}
+export interface CareCommand {
+  action:
+    | 'slot'
+    | 'remove_slot'
+    | 'request'
+    | 'inquire'
+    | 'cancel'
+    | 'accept'
+    | 'decline'
+    | 'block'
+    | 'checkout'
+    | 'refresh_payment'
+    | 'message'
+    | 'finish'
+    | 'complete'
+    | 'review'
+    | 'refund';
+  key: string;
+  id?: string;
+  starts?: number;
+  ends?: number;
+  capacity?: number;
+  pets?: number;
+  cents?: number;
+  service?: CareSlot['service'];
+  independent?: boolean;
+  message?: string;
+  stars?: number;
+  highlight?: string;
+}
+export interface AppointmentChange {
+  page: string;
+  revision?: number;
+  command: CareCommand;
+}
 export interface CareDetails {
+  profile?: CareProfile | null;
   display_name: string;
   town: string;
   introduction: string;
@@ -68,6 +154,27 @@ function directoryQuery(filter: ProviderFilters) {
 export class ProviderDirectoryService extends ServiceModule {
   protected basePath = '/v1/providers/directory';
 
+  calendar(page: PageVersion, options?: RequestOptions) {
+    return this._get<CareCalendar>(
+      '/calendar?id=' + encodeURIComponent(page.id) + '&revision=' + page.revision,
+      options
+    );
+  }
+  portrait(page: PageVersion, options?: RequestOptions) {
+    return this._get<{ data: string }>(
+      '/portrait?id=' + encodeURIComponent(page.id) + '&revision=' + page.revision,
+      options
+    );
+  }
+  uploadPortrait(data: string, options?: RequestOptions) {
+    return this.post<{ id: string }>('/portrait', { data }, options);
+  }
+  inbox(options?: RequestOptions) {
+    return this._get<{ items: CareThread[] }>('/inbox', options);
+  }
+  appointment(change: AppointmentChange, options?: RequestOptions) {
+    return this.post<{ id: string; url?: string }>('/appointments', change, options);
+  }
   policy(options?: RequestOptions) {
     return this._get<DirectoryPolicy>('/policy', options);
   }
@@ -105,5 +212,16 @@ export class ProviderDirectoryService extends ServiceModule {
   }
   moderate(input: ProviderReview, options?: RequestOptions) {
     return this.post<PageVersion>('/review', input, options);
+  }
+}
+
+export interface CarePayoutStatus {
+  state: 'disabled' | 'new' | 'ready' | 'incomplete' | 'onboarding';
+  url?: string | null;
+}
+export class CarePayoutService extends ServiceModule {
+  protected basePath = '/v1/money/billing/care';
+  payouts(enroll: boolean, email?: string, options?: RequestOptions) {
+    return this.post<CarePayoutStatus>('/payouts', { enroll, email }, options);
   }
 }

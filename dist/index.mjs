@@ -1983,11 +1983,14 @@ function findPhoneCountryByDialCode(dialCode) {
   const normalized = dialCode.startsWith("+") ? dialCode : `+${dialCode}`;
   return PHONE_COUNTRIES.find((country) => country.dialCode === normalized);
 }
-var DIAL_CODES_DESC = [...PHONE_COUNTRIES].sort((a, b) => b.dialCode.length - a.dialCode.length);
-function detectCountryFromE164(e164) {
+function byDialCodeLength(countries) {
+  return [...countries].sort((a, b) => b.dialCode.length - a.dialCode.length);
+}
+var DIAL_CODES_DESC = byDialCodeLength(PHONE_COUNTRIES);
+function detectCountryFromE164(e164, countries) {
   if (!e164 || !e164.startsWith("+")) return null;
   const normalized = "+" + e164.slice(1).replace(/\D/g, "");
-  for (const country of DIAL_CODES_DESC) {
+  for (const country of countries ? byDialCodeLength(countries) : DIAL_CODES_DESC) {
     const prefix = country.dialCode;
     if (normalized.startsWith(prefix)) {
       const local = normalized.slice(prefix.length);
@@ -6992,6 +6995,27 @@ var ProviderDirectoryService = class extends ServiceModule {
     super(...arguments);
     this.basePath = "/v1/providers/directory";
   }
+  calendar(page, options) {
+    return this._get(
+      "/calendar?id=" + encodeURIComponent(page.id) + "&revision=" + page.revision,
+      options
+    );
+  }
+  portrait(page, options) {
+    return this._get(
+      "/portrait?id=" + encodeURIComponent(page.id) + "&revision=" + page.revision,
+      options
+    );
+  }
+  uploadPortrait(data, options) {
+    return this.post("/portrait", { data }, options);
+  }
+  inbox(options) {
+    return this._get("/inbox", options);
+  }
+  appointment(change, options) {
+    return this.post("/appointments", change, options);
+  }
   policy(options) {
     return this._get("/policy", options);
   }
@@ -7029,6 +7053,15 @@ var ProviderDirectoryService = class extends ServiceModule {
   }
   moderate(input, options) {
     return this.post("/review", input, options);
+  }
+};
+var CarePayoutService = class extends ServiceModule {
+  constructor() {
+    super(...arguments);
+    this.basePath = "/v1/money/billing/care";
+  }
+  payouts(enroll, email, options) {
+    return this.post("/payouts", { enroll, email }, options);
   }
 };
 
@@ -10356,6 +10389,7 @@ export {
   BillingService,
   BookingsService,
   CacheService,
+  CarePayoutService,
   CatalogService,
   ChatService,
   CommunicationService,
