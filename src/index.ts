@@ -344,6 +344,7 @@ export type {
   AppointmentDepositValue,
   ReceiptVerification
 } from './services/decisions';
+export * from './services/provider-directory';
 export { BookingsService } from './services/bookings';
 export type {
   QuoteState,
@@ -574,6 +575,7 @@ import { NotificationsService } from './services/notifications';
 import { SchedulerService } from './services/scheduler';
 import { DecisionsService } from './services/decisions';
 import { AiService } from './services/ai';
+import { ProviderDirectoryService } from './services/provider-directory';
 import { BookingsService } from './services/bookings';
 import { PermissionsService } from './services/permissions';
 import { WorkspacesService } from './services/workspaces';
@@ -675,6 +677,7 @@ export class ScaleMule {
   public readonly notifications: NotificationsService;
   public readonly scheduler: SchedulerService;
   public readonly decisions: DecisionsService;
+  public readonly providerDirectory: ProviderDirectoryService;
   public readonly bookings: BookingsService;
   public readonly permissions: PermissionsService;
   public readonly workspaces: WorkspacesService;
@@ -763,6 +766,7 @@ export class ScaleMule {
     this.notifications = new NotificationsService(this._client);
     this.scheduler = new SchedulerService(this._client);
     this.decisions = new DecisionsService(this._client);
+    this.providerDirectory = new ProviderDirectoryService(this._client);
     this.bookings = new BookingsService(this._client);
     this.permissions = new PermissionsService(this._client);
     this.workspaces = new WorkspacesService(this._client);
