@@ -80,6 +80,58 @@ describe('engagement', () => {
     expect((await refused.sm.engagement.markSeen(many)).error?.status).toBe(401);
   });
 
+  it('shares a stamp or a year, and reads a link without an account', async () => {
+    const { sm, calls } = setup((url) =>
+      ok(url.includes('/public/') ? { item: 'stamp', card: { title: 'Welcome' } } : { id: 's1', state: 'on' })
+    );
+    await sm.engagement.share({ awardId: 'a1' });
+    await sm.engagement.share({ year: 2026, entityId: 'rex' });
+    expect(calls.map((call) => JSON.parse(String(call.init.body)))).toEqual([
+      { award_id: 'a1' },
+      { year: 2026, entity_id: 'rex' }
+    ]);
+    const shown = await sm.engagement.publicShare('176bd0faaccd4183857514a69c68d401');
+    expect(shown.data?.item).toBe('stamp');
+    expect(calls[2].url.pathname).toBe('/v1/engagement/public/shares/176bd0faaccd4183857514a69c68d401');
+    await expect(sm.engagement.publicShare('../me')).rejects.toThrow();
+  });
+
+  it('asks each community route where it is', async () => {
+    const { sm, calls } = setup(() => ok({ challenges: [], shares: [], friends: [] }));
+    const e = sm.engagement;
+    await e.challenges();
+    await e.areas();
+    await e.setArea(null);
+    await e.takeAgain('q');
+    await e.setReminder({ on: true, weekday: 4, hour: 17 });
+    await e.recap({ year: 2026, entityId: 'rex' });
+    await e.shares('rex');
+    await e.approveShare('s');
+    await e.withdrawShare('s');
+    await e.askToCompare('rex', 'luna');
+    await e.approveFriendship('f', 'luna');
+    await e.compare('f');
+    await e.endFriendship('f');
+    expect(
+      calls.map((call) => `${call.init.method} ${call.url.pathname.replace('/v1/engagement', '')}${call.url.search}`)
+    ).toEqual([
+      'GET /challenges',
+      'GET /areas',
+      'PUT /me/area',
+      'POST /quizzes/q/again',
+      'PUT /me/reminder',
+      'GET /entities/rex/recap?year=2026',
+      'GET /entities/rex/shares',
+      'POST /shares/s/approve',
+      'DELETE /shares/s',
+      'POST /entities/rex/friends',
+      'POST /friendships/f/approve',
+      'GET /friendships/f/compare',
+      'DELETE /friendships/f'
+    ]);
+    expect(JSON.parse(String(calls[2].init.body))).toEqual({ area_key: '' });
+  });
+
   it('says what a failure means', () => {
     const error = (status: number, code = '') => ({ status, code, message: 'Because.' });
     expect(engagementFailure(error(404, 'feature_off'))).toEqual({ reason: 'off' });

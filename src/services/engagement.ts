@@ -18,6 +18,11 @@
  *   POST   /stamps/seen
  *   GET    /quizzes/{id}                     POST /quizzes/{id}/answers
  *   GET    /me/collection?kind=              PUT, DELETE /me/collection/{kind}/{ref_id}
+ *   GET    /challenges, /areas               → no account needed; PUT /me/area
+ *   GET    /public/shares/{token}            → what a shared link shows (no account needed)
+ *   POST   /shares, /shares/{id}/approve     DELETE /shares/{id}; GET /me/shares, /entities/{id}/shares
+ *   GET    /me/recap, /entities/{id}/recap   GET, PUT /me/reminder; POST /quizzes/{id}/again
+ *   GET, POST /entities/{id}/friends         /friendships/{id}: DELETE, /approve, /compare
  */
 
 import { ServiceModule } from '../service';
@@ -36,6 +41,10 @@ export interface EngagementSwitches {
   collections: boolean;
   sharing: boolean;
   reminders: boolean;
+  /** Absent on a service older than these parts: read it as off. */
+  challenges?: boolean;
+  recaps?: boolean;
+  comparisons?: boolean;
 }
 
 export interface EngagementStep {
@@ -115,6 +124,8 @@ export interface EngagementSummary {
   /** Earned and not shown yet: the person's, and those of the pets asked about. */
   new_stamps: EngagementStamp[];
   picks: EngagementPicks | null;
+  /** Open challenges, and those that ended in the last week. */
+  challenges?: EngagementChallenge[];
   /** Pets asked about that are not this person's to manage, or could not be checked just now. */
   entities_skipped?: string[];
   saved_count: number;
@@ -140,6 +151,15 @@ export interface EngagementQuiz {
   answered: number;
   correct_count: number;
   completed: boolean;
+  /** `personality`: no right answers, and an outcome at the end. */
+  kind?: 'quiz' | 'personality';
+  outcome?: EngagementOutcome | null;
+}
+
+export interface EngagementOutcome {
+  title: string;
+  body: string;
+  icon: string;
 }
 
 export interface EngagementAnswer {
@@ -153,6 +173,115 @@ export interface EngagementAnswer {
   question_count: number;
   completed: boolean;
   new_stamps: EngagementStamp[];
+  outcome?: EngagementOutcome | null;
+}
+
+export interface EngagementChallenge {
+  key: string;
+  /** A goal of one's own, one total for everyone, or one total shown by town too. */
+  kind: 'personal' | 'together' | 'towns';
+  title: string;
+  body: string;
+  icon: string;
+  activity_key: string;
+  activity_title: string;
+  starts_on: string;
+  /** The last day that counts. */
+  ends_on: string;
+  days_left: number;
+  ended: boolean;
+  goal: number;
+  mine: number;
+  total: number | null;
+  people: number | null;
+  done: boolean;
+  reached: boolean;
+  /** Towns with enough people in it that nobody can be picked out, most first. */
+  towns: { area_key: string; name: string; amount: number; people: number; mine: boolean }[];
+}
+
+export interface EngagementAreas {
+  areas: { area_key: string; name: string }[];
+  /** The town the person counts for. Nobody else is told. */
+  mine: string | null;
+}
+
+export interface EngagementReminder {
+  on: boolean;
+  /** 1 Monday to 7 Sunday. */
+  weekday: number;
+  /** 0 to 23, in the application's time zone. */
+  hour: number;
+}
+
+export interface EngagementRecap {
+  year: number;
+  subject_kind: 'user' | 'entity';
+  so_far: boolean;
+  activities: { activity_key: string; title: string; count: number }[];
+  weeks_active: number;
+  best_run: number;
+  places: number;
+  towns: number;
+  stamps: { key: string; title: string; icon: string; earned_at: string }[];
+}
+
+/** Something shown by a link. A pet's waits until every owner agreed; the token is null until then. */
+export interface EngagementShare {
+  id: string;
+  state: 'waiting' | 'on' | 'off';
+  token: string | null;
+  subject_kind: 'user' | 'entity';
+  subject_id: string;
+  item: 'stamp' | 'recap';
+  item_ref: string;
+  agreed: number;
+  needed: number;
+  agreed_by_me: boolean;
+}
+
+/** What a shared link shows to anyone: never a name. */
+export type EngagementPublicShare =
+  | {
+      item: 'stamp';
+      subject_kind: 'user' | 'entity';
+      card: { title: string; description: string; icon: string; earned_at: string | null };
+    }
+  | {
+      item: 'recap';
+      subject_kind: 'user' | 'entity';
+      card: {
+        year: number;
+        weeks_active: number;
+        best_run: number;
+        places: number;
+        towns: number;
+        activities: { title: string; count: number }[];
+        stamps: { title: string; icon: string }[];
+      };
+    };
+
+export interface EngagementFriendship {
+  id: string;
+  entity_id: string;
+  friend_id: string;
+  /** Told to who was asked, and to who asked once everyone agreed. */
+  friend_name: string | null;
+  state: 'waiting' | 'on' | 'ended';
+  asked_by_us: boolean;
+  agreed: number;
+  needed: number;
+  agreed_by_me: boolean;
+}
+
+export interface EngagementComparison {
+  pets: {
+    entity_id: string;
+    name: string | null;
+    stamps: { key: string; title: string; icon: string }[];
+    done: { title: string; count: number }[];
+  }[];
+  both: string[];
 }
 
 export interface EngagementSavedItem {
@@ -314,6 +443,112 @@ export class EngagementService extends ServiceModule {
         `/me/collection/${pathSegment(kind, 'kind')}/${pathSegment(refId, 'refId')}`,
         options
       )
+    );
+  }
+
+  /** Needs no account; signed in, what the person added is filled in. */
+  async challenges(options?: RequestOptions): Promise<ApiResponse<EngagementChallenge[]>> {
+    return unwrap(await this._get<{ challenges: EngagementChallenge[] }>('/challenges', options), 'challenges');
+  }
+
+  async areas(options?: RequestOptions): Promise<ApiResponse<EngagementAreas>> {
+    return this._get<EngagementAreas>('/areas', options);
+  }
+
+  /** Count for this town, or for none. What the person already added moves with them. */
+  async setArea(areaKey: string | null, options?: RequestOptions): Promise<ApiResponse<{ mine: string | null }>> {
+    return this.put<{ mine: string | null }>('/me/area', { area_key: areaKey ?? '' }, options);
+  }
+
+  /** Take a personality game from the start. It counts once, however often it is taken. */
+  async takeAgain(quizId: string, options?: RequestOptions): Promise<ApiResponse<EngagementQuiz>> {
+    return this.post<EngagementQuiz>(`/quizzes/${pathSegment(quizId, 'quizId')}/again`, {}, options);
+  }
+
+  async reminder(options?: RequestOptions): Promise<ApiResponse<EngagementReminder>> {
+    return this._get<EngagementReminder>('/me/reminder', options);
+  }
+
+  async setReminder(reminder: EngagementReminder, options?: RequestOptions): Promise<ApiResponse<EngagementReminder>> {
+    const { on, weekday, hour } = reminder;
+    return this.put<EngagementReminder>('/me/reminder', { on, weekday, hour }, options);
+  }
+
+  /** The person's year, or with `entityId` that of a pet they own or manage. */
+  async recap(
+    params: { year?: number; entityId?: string } = {},
+    options?: RequestOptions
+  ): Promise<ApiResponse<EngagementRecap>> {
+    const path = params.entityId ? `/entities/${pathSegment(params.entityId, 'entityId')}/recap` : '/me/recap';
+    return this._get<EngagementRecap>(this.withQuery(path, { year: params.year }), options);
+  }
+
+  /** Show an earned stamp, or a year, by a link. */
+  async share(
+    item: { awardId: string } | { year: number; entityId?: string },
+    options?: RequestOptions
+  ): Promise<ApiResponse<EngagementShare>> {
+    const body = 'awardId' in item ? { award_id: item.awardId } : { year: item.year, entity_id: item.entityId };
+    return this.post<EngagementShare>('/shares', body, options);
+  }
+
+  async shares(entityId?: string, options?: RequestOptions): Promise<ApiResponse<EngagementShare[]>> {
+    const path = entityId ? `/entities/${pathSegment(entityId, 'entityId')}/shares` : '/me/shares';
+    return unwrap(await this._get<{ shares: EngagementShare[] }>(path, options), 'shares');
+  }
+
+  async approveShare(id: string, options?: RequestOptions): Promise<ApiResponse<EngagementShare>> {
+    return this.post<EngagementShare>(`/shares/${pathSegment(id, 'shareId')}/approve`, {}, options);
+  }
+
+  /** Take it down. The link shows nothing from then on. */
+  async withdrawShare(id: string, options?: RequestOptions): Promise<ApiResponse<{ state: string }>> {
+    return this.del<{ state: string }>(`/shares/${pathSegment(id, 'shareId')}`, options);
+  }
+
+  /** What a shared link shows, to anyone. A failure with reason `gone` means it is not shown any more. */
+  async publicShare(token: string, options?: RequestOptions): Promise<ApiResponse<EngagementPublicShare>> {
+    return this._get<EngagementPublicShare>(`/public/shares/${pathSegment(token, 'token')}`, options);
+  }
+
+  async friends(entityId: string, options?: RequestOptions): Promise<ApiResponse<EngagementFriendship[]>> {
+    const path = `/entities/${pathSegment(entityId, 'entityId')}/friends`;
+    return unwrap(await this._get<{ friends: EngagementFriendship[] }>(path, options), 'friends');
+  }
+
+  /** Ask the people of another pet to compare. It starts once every owner on both sides agreed. */
+  async askToCompare(
+    entityId: string,
+    friendId: string,
+    options?: RequestOptions
+  ): Promise<ApiResponse<EngagementFriendship>> {
+    return this.post<EngagementFriendship>(
+      `/entities/${pathSegment(entityId, 'entityId')}/friends`,
+      { entity_id: friendId },
+      options
+    );
+  }
+
+  async approveFriendship(
+    id: string,
+    entityId: string,
+    options?: RequestOptions
+  ): Promise<ApiResponse<EngagementFriendship>> {
+    return this.post<EngagementFriendship>(
+      `/friendships/${pathSegment(id, 'friendshipId')}/approve`,
+      { entity_id: entityId },
+      options
+    );
+  }
+
+  async endFriendship(id: string, options?: RequestOptions): Promise<ApiResponse<{ state: string }>> {
+    return this.del<{ state: string }>(`/friendships/${pathSegment(id, 'friendshipId')}`, options);
+  }
+
+  async compare(friendshipId: string, options?: RequestOptions): Promise<ApiResponse<EngagementComparison>> {
+    return this._get<EngagementComparison>(
+      `/friendships/${pathSegment(friendshipId, 'friendshipId')}/compare`,
+      options
     );
   }
 

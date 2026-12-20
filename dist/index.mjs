@@ -7908,6 +7908,81 @@ var EngagementService = class extends ServiceModule {
       options
     );
   }
+  /** Needs no account; signed in, what the person added is filled in. */
+  async challenges(options) {
+    return unwrap(await this._get("/challenges", options), "challenges");
+  }
+  async areas(options) {
+    return this._get("/areas", options);
+  }
+  /** Count for this town, or for none. What the person already added moves with them. */
+  async setArea(areaKey, options) {
+    return this.put("/me/area", { area_key: areaKey ?? "" }, options);
+  }
+  /** Take a personality game from the start. It counts once, however often it is taken. */
+  async takeAgain(quizId, options) {
+    return this.post(`/quizzes/${pathSegment(quizId, "quizId")}/again`, {}, options);
+  }
+  async reminder(options) {
+    return this._get("/me/reminder", options);
+  }
+  async setReminder(reminder, options) {
+    const { on, weekday, hour } = reminder;
+    return this.put("/me/reminder", { on, weekday, hour }, options);
+  }
+  /** The person's year, or with `entityId` that of a pet they own or manage. */
+  async recap(params = {}, options) {
+    const path = params.entityId ? `/entities/${pathSegment(params.entityId, "entityId")}/recap` : "/me/recap";
+    return this._get(this.withQuery(path, { year: params.year }), options);
+  }
+  /** Show an earned stamp, or a year, by a link. */
+  async share(item, options) {
+    const body = "awardId" in item ? { award_id: item.awardId } : { year: item.year, entity_id: item.entityId };
+    return this.post("/shares", body, options);
+  }
+  async shares(entityId, options) {
+    const path = entityId ? `/entities/${pathSegment(entityId, "entityId")}/shares` : "/me/shares";
+    return unwrap(await this._get(path, options), "shares");
+  }
+  async approveShare(id2, options) {
+    return this.post(`/shares/${pathSegment(id2, "shareId")}/approve`, {}, options);
+  }
+  /** Take it down. The link shows nothing from then on. */
+  async withdrawShare(id2, options) {
+    return this.del(`/shares/${pathSegment(id2, "shareId")}`, options);
+  }
+  /** What a shared link shows, to anyone. A failure with reason `gone` means it is not shown any more. */
+  async publicShare(token, options) {
+    return this._get(`/public/shares/${pathSegment(token, "token")}`, options);
+  }
+  async friends(entityId, options) {
+    const path = `/entities/${pathSegment(entityId, "entityId")}/friends`;
+    return unwrap(await this._get(path, options), "friends");
+  }
+  /** Ask the people of another pet to compare. It starts once every owner on both sides agreed. */
+  async askToCompare(entityId, friendId, options) {
+    return this.post(
+      `/entities/${pathSegment(entityId, "entityId")}/friends`,
+      { entity_id: friendId },
+      options
+    );
+  }
+  async approveFriendship(id2, entityId, options) {
+    return this.post(
+      `/friendships/${pathSegment(id2, "friendshipId")}/approve`,
+      { entity_id: entityId },
+      options
+    );
+  }
+  async endFriendship(id2, options) {
+    return this.del(`/friendships/${pathSegment(id2, "friendshipId")}`, options);
+  }
+  async compare(friendshipId, options) {
+    return this._get(
+      `/friendships/${pathSegment(friendshipId, "friendshipId")}/compare`,
+      options
+    );
+  }
   refuse(kind, refId) {
     if (KIND.test(kind) && kind !== "." && kind !== ".." && isEngagementReference(refId)) return void 0;
     return {
