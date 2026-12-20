@@ -22,6 +22,7 @@
  *   GET    /public/shares/{token}            → what a shared link shows (no account needed)
  *   POST   /shares, /shares/{id}/approve     DELETE /shares/{id}; GET /me/shares, /entities/{id}/shares
  *   GET    /me/recap, /entities/{id}/recap   GET, PUT /me/reminder; POST /quizzes/{id}/again
+ *   GET    /me/rewards                       GET, POST /me/rewards/{key}
  *   GET, POST /entities/{id}/friends         /friendships/{id}: DELETE, /approve, /compare
  */
 
@@ -45,6 +46,8 @@ export interface EngagementSwitches {
   challenges?: boolean;
   recaps?: boolean;
   comparisons?: boolean;
+  /** Perks a stamp opens. */
+  rewards?: boolean;
 }
 
 export interface EngagementStep {
@@ -282,6 +285,19 @@ export interface EngagementComparison {
     done: { title: string; count: number }[];
   }[];
   both: string[];
+}
+
+/** Something a partner gives to who holds a stamp. The code is there only once it was asked for. */
+export interface EngagementReward {
+  key: string;
+  title: string;
+  body: string;
+  terms: string;
+  stamp_key: string;
+  stamp_title: string;
+  state: 'locked' | 'open' | 'yours' | 'used' | 'expired' | 'gone';
+  code?: string | null;
+  expires_at?: string | null;
 }
 
 export interface EngagementSavedItem {
@@ -550,6 +566,21 @@ export class EngagementService extends ServiceModule {
       `/friendships/${pathSegment(friendshipId, 'friendshipId')}/compare`,
       options
     );
+  }
+
+  /** The perks there are, and where the person stands with each. Without codes. */
+  async rewards(options?: RequestOptions): Promise<ApiResponse<EngagementReward[]>> {
+    return unwrap(await this._get<{ rewards: EngagementReward[] }>('/me/rewards', options), 'rewards');
+  }
+
+  /** One the person asked for, with its code as it stands now. */
+  async reward(key: string, options?: RequestOptions): Promise<ApiResponse<EngagementReward>> {
+    return this._get<EngagementReward>(`/me/rewards/${pathSegment(key, 'rewardKey')}`, options);
+  }
+
+  /** Ask for it. The same code however often it is asked. */
+  async claimReward(key: string, options?: RequestOptions): Promise<ApiResponse<EngagementReward>> {
+    return this.post<EngagementReward>(`/me/rewards/${pathSegment(key, 'rewardKey')}`, {}, options);
   }
 
   private refuse(kind: string, refId: string): ApiResponse<never> | undefined {

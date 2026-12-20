@@ -112,6 +112,9 @@ describe('engagement', () => {
     await e.approveFriendship('f', 'luna');
     await e.compare('f');
     await e.endFriendship('f');
+    await e.rewards();
+    await e.reward('treat');
+    await e.claimReward('treat');
     expect(
       calls.map((call) => `${call.init.method} ${call.url.pathname.replace('/v1/engagement', '')}${call.url.search}`)
     ).toEqual([
@@ -127,7 +130,10 @@ describe('engagement', () => {
       'POST /entities/rex/friends',
       'POST /friendships/f/approve',
       'GET /friendships/f/compare',
-      'DELETE /friendships/f'
+      'DELETE /friendships/f',
+      'GET /me/rewards',
+      'GET /me/rewards/treat',
+      'POST /me/rewards/treat'
     ]);
     expect(JSON.parse(String(calls[2].init.body))).toEqual({ area_key: '' });
   });
