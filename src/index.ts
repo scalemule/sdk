@@ -373,6 +373,7 @@ export { ListingsService } from './services/listings';
 export * from './services/community-maps';
 export * from './services/local-intelligence';
 export type { Listing } from './services/listings';
+export * from './services/engagement';
 export { PollsService, pollSharePercent, pollVoterKey } from './services/polls';
 export type {
   CreatePollInput,
@@ -587,6 +588,7 @@ import { FunctionsService } from './services/functions';
 import { ListingsService } from './services/listings';
 import { CommunityMapsService } from './services/community-maps';
 import { LocalIntelligenceService } from './services/local-intelligence';
+import { EngagementService } from './services/engagement';
 import { PollsService } from './services/polls';
 import { EventsService } from './services/events';
 import { LeaderboardService } from './services/leaderboard';
@@ -704,6 +706,8 @@ export class ScaleMule {
   public readonly listings: ListingsService;
   public readonly communityMaps: CommunityMapsService;
   public readonly localIntelligence: LocalIntelligenceService;
+  /** Stamps, the weekly streak, weekly picks, quizzes and the saved collection. */
+  public readonly engagement: EngagementService;
   public readonly polls: PollsService;
   public readonly events: EventsService;
   public readonly graph: GraphService;
@@ -785,6 +789,7 @@ export class ScaleMule {
     this.listings = new ListingsService(this._client);
     this.communityMaps = new CommunityMapsService(this._client);
     this.localIntelligence = new LocalIntelligenceService(this._client);
+    this.engagement = new EngagementService(this._client);
     this.polls = new PollsService(this._client);
     this.events = new EventsService(this._client);
     this.graph = new GraphService(this._client);

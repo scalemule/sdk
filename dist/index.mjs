@@ -7806,6 +7806,121 @@ function applyIntelligenceChanges(current, changes, now = Date.now()) {
   return { scope: current.scope, sequence: sequence.toString(), records: next };
 }
 
+// src/services/engagement.ts
+var ENGAGEMENT_MAX_ENTITIES = 10;
+var ENGAGEMENT_MAX_SEEN = 50;
+function engagementFailure(error) {
+  const code = String(error.code ?? "").toUpperCase();
+  if (code === "FEATURE_OFF") return { reason: "off" };
+  if (code === "COLLECTION_FULL") return { reason: "collection_full", message: error.message };
+  if (code === "ANSWER_IN_ORDER") return { reason: "answer_in_order" };
+  if (code === "ACCOUNT_DELETED" || error.status === 410) return { reason: "account_deleted" };
+  if (error.status === 401) return { reason: "not_signed_in" };
+  if (error.status === 404) return { reason: "gone" };
+  if (!error.status || error.status === 429 || error.status >= 500)
+    return { reason: "try_again", message: error.message };
+  return { reason: "other", message: error.message };
+}
+var KIND = /^[a-z0-9._-]{1,32}$/;
+function isEngagementReference(value) {
+  if (!value || value === "." || value === ".." || [...value].length > 128) return false;
+  return !/[\s\u0000-\u001f\u007f-\u009f/\\?#%]/u.test(value);
+}
+var EngagementService = class extends ServiceModule {
+  constructor() {
+    super(...arguments);
+    this.basePath = "/v1/engagement";
+  }
+  /** What is switched on. Needs no account. */
+  async switches(options) {
+    return unwrap(await this._get("/switches", options), "switches");
+  }
+  /** The week's picks. Needs no account; signed in, the finished ones are marked. */
+  async picks(options) {
+    return unwrap(await this._get("/picks/current", options), "picks");
+  }
+  /** Streak, stamps, picks and what is new, in one read. `entityIds`: pets the person manages. */
+  async summary(entityIds = [], options) {
+    const entities = [...new Set(entityIds)].slice(0, ENGAGEMENT_MAX_ENTITIES).map((id2) => pathSegment(id2, "entityId"));
+    return this._get(
+      this.withQuery("/me", { entities: entities.length ? entities.join(",") : void 0 }),
+      options
+    );
+  }
+  async stamps(options) {
+    return unwrap(await this._get("/me/stamps", options), "stamps");
+  }
+  async entityStamps(entityId, options) {
+    return unwrap(
+      await this._get(`/entities/${pathSegment(entityId, "entityId")}/stamps`, options),
+      "stamps"
+    );
+  }
+  async streak(options) {
+    return unwrap(await this._get("/me/streak", options), "streak");
+  }
+  /** These stamps were shown: they are not new again, on any device. */
+  async markSeen(stamps, options) {
+    const ids = [...new Set(stamps.map((stamp) => stamp.award_id).filter((id2) => Boolean(id2)))];
+    let marked = 0;
+    for (let i = 0; i < ids.length; i += ENGAGEMENT_MAX_SEEN) {
+      const answer = await this.post(
+        "/stamps/seen",
+        { award_ids: ids.slice(i, i + ENGAGEMENT_MAX_SEEN) },
+        options
+      );
+      if (answer.error) return answer;
+      marked += answer.data?.marked ?? 0;
+    }
+    return { data: { marked }, error: null };
+  }
+  async quiz(id2, options) {
+    return this._get(`/quizzes/${pathSegment(id2, "quizId")}`, options);
+  }
+  /**
+   * Answer the next question (`position` from 1, `choice` from 0). Answering one again returns
+   * what was stored for it: an answer cannot be changed.
+   */
+  async answer(quizId, position, choice, options) {
+    return this.post(
+      `/quizzes/${pathSegment(quizId, "quizId")}/answers`,
+      { position, choice },
+      options
+    );
+  }
+  /** What the person saved, newest first. Only they can read it. */
+  async collection(kind, options) {
+    return this._get(this.withQuery("/me/collection", { kind }), options);
+  }
+  async save(kind, refId, options) {
+    const refused = this.refuse(kind, refId);
+    return refused ?? this.put(
+      `/me/collection/${pathSegment(kind, "kind")}/${pathSegment(refId, "refId")}`,
+      {},
+      options
+    );
+  }
+  /** Take it out. What saving it counted for is taken back too. */
+  async remove(kind, refId, options) {
+    const refused = this.refuse(kind, refId);
+    return refused ?? this.del(
+      `/me/collection/${pathSegment(kind, "kind")}/${pathSegment(refId, "refId")}`,
+      options
+    );
+  }
+  refuse(kind, refId) {
+    if (KIND.test(kind) && kind !== "." && kind !== ".." && isEngagementReference(refId)) return void 0;
+    return {
+      data: null,
+      error: { code: "engagement_invalid_reference", message: "This cannot be saved.", status: 400 }
+    };
+  }
+};
+function unwrap(answer, key) {
+  if (answer.error) return { data: null, error: answer.error };
+  return { data: answer.data?.[key] ?? null, error: null };
+}
+
 // src/services/polls.ts
 var PollsService = class extends ServiceModule {
   constructor() {
@@ -10231,6 +10346,7 @@ var ScaleMule = class {
     this.listings = new ListingsService(this._client);
     this.communityMaps = new CommunityMapsService(this._client);
     this.localIntelligence = new LocalIntelligenceService(this._client);
+    this.engagement = new EngagementService(this._client);
     this.polls = new PollsService(this._client);
     this.events = new EventsService(this._client);
     this.graph = new GraphService(this._client);
@@ -10401,8 +10517,11 @@ export {
   CreatorMakerService,
   DataService,
   DecisionsService,
+  ENGAGEMENT_MAX_ENTITIES,
+  ENGAGEMENT_MAX_SEEN,
   EXPERIMENTS_PROPERTY,
   EXPERIMENT_EXPOSED_EVENT,
+  EngagementService,
   ErrorCodes,
   EventsService,
   FlagContentService,
@@ -10466,6 +10585,7 @@ export {
   detectCountryFromE164,
   detectNetworkClass,
   devicePositionPayload,
+  engagementFailure,
   ensureAnonymousId,
   experimentVariant,
   exposureEvent,
@@ -10479,6 +10599,7 @@ export {
   getMeasuredBandwidthMbps,
   getPartRange,
   hasMinRoleLevel,
+  isEngagementReference,
   isExperimentKey,
   isValidE164Phone,
   isVariantKey,
