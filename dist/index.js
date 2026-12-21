@@ -8141,6 +8141,18 @@ var EngagementService = class extends ServiceModule {
       options
     );
   }
+  /** The perks there are, and where the person stands with each. Without codes. */
+  async rewards(options) {
+    return unwrap(await this._get("/me/rewards", options), "rewards");
+  }
+  /** One the person asked for, with its code as it stands now. */
+  async reward(key, options) {
+    return this._get(`/me/rewards/${pathSegment(key, "rewardKey")}`, options);
+  }
+  /** Ask for it. The same code however often it is asked. */
+  async claimReward(key, options) {
+    return this.post(`/me/rewards/${pathSegment(key, "rewardKey")}`, {}, options);
+  }
   refuse(kind, refId) {
     if (KIND.test(kind) && kind !== "." && kind !== ".." && isEngagementReference(refId)) return void 0;
     return {

@@ -243,8 +243,11 @@ export interface EngagementShare {
   agreed_by_me: boolean;
 }
 
-/** What a shared link shows to anyone: never a name. */
-export type EngagementPublicShare =
+/**
+ * What a shared link shows to anyone: never a name. A year is the card as it was when it was
+ * shared (`as_of`); a correction after that shows only once the year is shared again.
+ */
+export type EngagementPublicShare = (
   | {
       item: 'stamp';
       subject_kind: 'user' | 'entity';
@@ -262,7 +265,12 @@ export type EngagementPublicShare =
         activities: { title: string; count: number }[];
         stamps: { title: string; icon: string }[];
       };
-    };
+    }
+) & {
+  /** When it was shared. */
+  as_of?: string;
+  shown_at?: string;
+};
 
 export interface EngagementFriendship {
   id: string;
