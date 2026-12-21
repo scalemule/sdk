@@ -6319,6 +6319,449 @@ interface IntelligenceCache {
 declare function applyIntelligenceChanges(current: IntelligenceCache, changes: IntelligenceChangePage, now?: number): IntelligenceCache;
 
 /**
+ * Engagement Service Module
+ *
+ * What a person (or a pet they manage) has done and earned in an application: stamps, a weekly
+ * streak, the week's picks, short quizzes and a private collection of saved things. Every part is
+ * switched on per application; a part that is off answers `FEATURE_OFF` and should not be shown.
+ * The same calls as the iOS SDK's `ScaleMuleEngagement`.
+ *
+ * Nothing sent from here is taken as proof of an activity: a quiz is finished by answering it, a
+ * thing is saved by saving it, and everything else is reported by the service where it happened.
+ *
+ * Routes (signed in unless noted):
+ *   GET    /switches                         → what is on (no account needed)
+ *   GET    /picks/current                    → the week's picks (no account needed)
+ *   GET    /me?entities=                     → everything a home screen needs
+ *   GET    /me/stamps, /me/streak
+ *   GET    /entities/{id}/stamps             → a pet the caller owns or manages
+ *   POST   /stamps/seen
+ *   GET    /quizzes/{id}                     POST /quizzes/{id}/answers
+ *   GET    /me/collection?kind=              PUT, DELETE /me/collection/{kind}/{ref_id}
+ *   GET    /challenges, /areas               → no account needed; PUT /me/area
+ *   GET    /public/shares/{token}            → what a shared link shows (no account needed)
+ *   POST   /shares, /shares/{id}/approve     DELETE /shares/{id}; GET /me/shares, /entities/{id}/shares
+ *   GET    /me/recap, /entities/{id}/recap   GET, PUT /me/reminder; POST /quizzes/{id}/again
+ *   GET    /me/rewards                       GET, POST /me/rewards/{key}
+ *   GET, POST /entities/{id}/friends         /friendships/{id}: DELETE, /approve, /compare
+ */
+
+/** Pets one summary may ask about, and stamps one `markSeen` may name. */
+declare const ENGAGEMENT_MAX_ENTITIES = 10;
+declare const ENGAGEMENT_MAX_SEEN = 50;
+interface EngagementSwitches {
+    awards: boolean;
+    streaks: boolean;
+    picks: boolean;
+    quizzes: boolean;
+    collections: boolean;
+    sharing: boolean;
+    reminders: boolean;
+    /** Absent on a service older than these parts: read it as off. */
+    challenges?: boolean;
+    recaps?: boolean;
+    comparisons?: boolean;
+    /** Perks a stamp opens. */
+    rewards?: boolean;
+}
+interface EngagementStep {
+    activity_key: string;
+    title: string;
+    done: boolean;
+}
+/** A stamp on a shelf: earned, or open with how far along it is. */
+interface EngagementStamp {
+    key: string;
+    subject_kind: 'user' | 'entity';
+    subject_id: string;
+    title: string;
+    /** What it says once earned. */
+    description: string;
+    /** How to earn it. */
+    hint: string;
+    icon: string;
+    category: string;
+    earned: boolean;
+    earned_at: string | null;
+    /** On an earned stamp: what `markSeen` takes. */
+    award_id: string | null;
+    /** Earned, and not shown to this person yet. */
+    is_new: boolean;
+    have: number;
+    need: number;
+    /** For a stamp earned by doing some of several things. */
+    steps: EngagementStep[];
+}
+type EngagementWeekState = 'done' | 'protected' | 'missed' | 'open' | 'before';
+interface EngagementStreak {
+    rule_key: string;
+    title: string;
+    current: number;
+    longest: number;
+    this_week_done: boolean;
+    /** Monday, `YYYY-MM-DD`, in the application's time zone. */
+    week_start: string;
+    protected_left: number;
+    protected_per_month: number;
+    /** Oldest first; this week last. */
+    weeks: {
+        week_start: string;
+        state: EngagementWeekState;
+    }[];
+    /** Any one of these in a week keeps it. */
+    keeps: {
+        activity_key: string;
+        title: string;
+    }[];
+}
+interface EngagementPick {
+    id: string;
+    slot: 'discover' | 'learn' | 'play';
+    /** What it opens: `place`, `event`, `quiz`, `contest`, `poll`. */
+    kind: string;
+    /** The id of that thing where it lives. */
+    ref_id: string;
+    title: string;
+    body: string;
+    minutes: number;
+    action_label: string;
+    /** Only the service says so: a thing saved in an earlier week is saved and not done. */
+    done: boolean;
+}
+interface EngagementPicks {
+    week_start: string;
+    week_end: string;
+    picks: EngagementPick[];
+    done_count: number;
+}
+interface EngagementSummary {
+    switches: EngagementSwitches;
+    streak: EngagementStreak | null;
+    stamps: EngagementStamp[];
+    /** Earned and not shown yet: the person's, and those of the pets asked about. */
+    new_stamps: EngagementStamp[];
+    picks: EngagementPicks | null;
+    /** Open challenges, and those that ended in the last week. */
+    challenges?: EngagementChallenge[];
+    /** Pets asked about that are not this person's to manage, or could not be checked just now. */
+    entities_skipped?: string[];
+    saved_count: number;
+}
+interface EngagementQuestion {
+    position: number;
+    prompt: string;
+    choices: string[];
+    /** Present once the caller has answered it. */
+    chosen: number | null;
+    correct_index: number | null;
+    explanation: string | null;
+}
+interface EngagementQuiz {
+    id: string;
+    slug: string;
+    title: string;
+    intro: string;
+    question_count: number;
+    questions: EngagementQuestion[];
+    answered: number;
+    correct_count: number;
+    completed: boolean;
+    /** `personality`: no right answers, and an outcome at the end. */
+    kind?: 'quiz' | 'personality';
+    outcome?: EngagementOutcome | null;
+}
+interface EngagementOutcome {
+    title: string;
+    body: string;
+    icon: string;
+}
+interface EngagementAnswer {
+    position: number;
+    chosen: number;
+    correct: boolean;
+    correct_index: number;
+    explanation: string;
+    answered: number;
+    correct_count: number;
+    question_count: number;
+    completed: boolean;
+    new_stamps: EngagementStamp[];
+    outcome?: EngagementOutcome | null;
+}
+interface EngagementChallenge {
+    key: string;
+    /** A goal of one's own, one total for everyone, or one total shown by town too. */
+    kind: 'personal' | 'together' | 'towns';
+    title: string;
+    body: string;
+    icon: string;
+    activity_key: string;
+    activity_title: string;
+    starts_on: string;
+    /** The last day that counts. */
+    ends_on: string;
+    days_left: number;
+    ended: boolean;
+    goal: number;
+    mine: number;
+    total: number | null;
+    people: number | null;
+    done: boolean;
+    reached: boolean;
+    /** Towns with enough people in it that nobody can be picked out, most first. */
+    towns: {
+        area_key: string;
+        name: string;
+        amount: number;
+        people: number;
+        mine: boolean;
+    }[];
+}
+interface EngagementAreas {
+    areas: {
+        area_key: string;
+        name: string;
+    }[];
+    /** The town the person counts for. Nobody else is told. */
+    mine: string | null;
+}
+interface EngagementReminder {
+    on: boolean;
+    /** 1 Monday to 7 Sunday. */
+    weekday: number;
+    /** 0 to 23, in the application's time zone. */
+    hour: number;
+}
+interface EngagementRecap {
+    year: number;
+    subject_kind: 'user' | 'entity';
+    so_far: boolean;
+    activities: {
+        activity_key: string;
+        title: string;
+        count: number;
+    }[];
+    weeks_active: number;
+    best_run: number;
+    places: number;
+    towns: number;
+    stamps: {
+        key: string;
+        title: string;
+        icon: string;
+        earned_at: string;
+    }[];
+}
+/** Something shown by a link. A pet's waits until every owner agreed; the token is null until then. */
+interface EngagementShare {
+    id: string;
+    state: 'waiting' | 'on' | 'off';
+    token: string | null;
+    subject_kind: 'user' | 'entity';
+    subject_id: string;
+    item: 'stamp' | 'recap';
+    item_ref: string;
+    agreed: number;
+    needed: number;
+    agreed_by_me: boolean;
+}
+/**
+ * What a shared link shows to anyone: never a name. A year is the card as it was when it was
+ * shared (`as_of`); a correction after that shows only once the year is shared again.
+ */
+type EngagementPublicShare = ({
+    item: 'stamp';
+    subject_kind: 'user' | 'entity';
+    card: {
+        title: string;
+        description: string;
+        icon: string;
+        earned_at: string | null;
+    };
+} | {
+    item: 'recap';
+    subject_kind: 'user' | 'entity';
+    card: {
+        year: number;
+        weeks_active: number;
+        best_run: number;
+        places: number;
+        towns: number;
+        activities: {
+            title: string;
+            count: number;
+        }[];
+        stamps: {
+            title: string;
+            icon: string;
+        }[];
+    };
+}) & {
+    /** When it was shared. */
+    as_of?: string;
+    shown_at?: string;
+};
+interface EngagementFriendship {
+    id: string;
+    entity_id: string;
+    friend_id: string;
+    /** Told to who was asked, and to who asked once everyone agreed. */
+    friend_name: string | null;
+    state: 'waiting' | 'on' | 'ended';
+    asked_by_us: boolean;
+    agreed: number;
+    needed: number;
+    agreed_by_me: boolean;
+}
+interface EngagementComparison {
+    pets: {
+        entity_id: string;
+        name: string | null;
+        stamps: {
+            key: string;
+            title: string;
+            icon: string;
+        }[];
+        done: {
+            title: string;
+            count: number;
+        }[];
+    }[];
+    both: string[];
+}
+/** Something a partner gives to who holds a stamp. The code is there only once it was asked for. */
+interface EngagementReward {
+    key: string;
+    title: string;
+    body: string;
+    terms: string;
+    stamp_key: string;
+    stamp_title: string;
+    state: 'locked' | 'open' | 'yours' | 'used' | 'expired' | 'gone';
+    code?: string | null;
+    expires_at?: string | null;
+}
+interface EngagementSavedItem {
+    kind: string;
+    ref_id: string;
+    saved_at: string;
+}
+interface EngagementCollection {
+    items: EngagementSavedItem[];
+    counts: Record<string, number>;
+}
+interface EngagementSaveResult {
+    kind: string;
+    ref_id: string;
+    saved: boolean;
+    new_stamps: EngagementStamp[];
+}
+type EngagementFailure = {
+    reason: 'not_signed_in';
+}
+/** The part is not switched on: hide it. */
+ | {
+    reason: 'off';
+} | {
+    reason: 'gone';
+} | {
+    reason: 'collection_full';
+    message: string;
+} | {
+    reason: 'answer_in_order';
+} | {
+    reason: 'account_deleted';
+}
+/** Nothing is wrong with the request: ask again in a moment. */
+ | {
+    reason: 'try_again';
+    message: string;
+} | {
+    reason: 'other';
+    message: string;
+};
+/** What a failed call means for the page that made it. */
+declare function engagementFailure(error: Pick<ApiError, 'code' | 'message' | 'status'>): EngagementFailure;
+/**
+ * Whether a reference can be saved or named by a pick: 1 to 128 characters in any script, no
+ * spaces or control characters and none of `/ \ ? # %`. The service holds to the same rule.
+ */
+declare function isEngagementReference(value: string): boolean;
+declare class EngagementService extends ServiceModule {
+    protected basePath: string;
+    /** What is switched on. Needs no account. */
+    switches(options?: RequestOptions): Promise<ApiResponse<EngagementSwitches>>;
+    /** The week's picks. Needs no account; signed in, the finished ones are marked. */
+    picks(options?: RequestOptions): Promise<ApiResponse<EngagementPicks | null>>;
+    /** Streak, stamps, picks and what is new, in one read. `entityIds`: pets the person manages. */
+    summary(entityIds?: string[], options?: RequestOptions): Promise<ApiResponse<EngagementSummary>>;
+    stamps(options?: RequestOptions): Promise<ApiResponse<EngagementStamp[]>>;
+    entityStamps(entityId: string, options?: RequestOptions): Promise<ApiResponse<EngagementStamp[]>>;
+    streak(options?: RequestOptions): Promise<ApiResponse<EngagementStreak | null>>;
+    /** These stamps were shown: they are not new again, on any device. */
+    markSeen(stamps: Pick<EngagementStamp, 'award_id'>[], options?: RequestOptions): Promise<ApiResponse<{
+        marked: number;
+    }>>;
+    quiz(id: string, options?: RequestOptions): Promise<ApiResponse<EngagementQuiz>>;
+    /**
+     * Answer the next question (`position` from 1, `choice` from 0). Answering one again returns
+     * what was stored for it: an answer cannot be changed.
+     */
+    answer(quizId: string, position: number, choice: number, options?: RequestOptions): Promise<ApiResponse<EngagementAnswer>>;
+    /** What the person saved, newest first. Only they can read it. */
+    collection(kind?: string, options?: RequestOptions): Promise<ApiResponse<EngagementCollection>>;
+    save(kind: string, refId: string, options?: RequestOptions): Promise<ApiResponse<EngagementSaveResult>>;
+    /** Take it out. What saving it counted for is taken back too. */
+    remove(kind: string, refId: string, options?: RequestOptions): Promise<ApiResponse<EngagementSaveResult>>;
+    /** Needs no account; signed in, what the person added is filled in. */
+    challenges(options?: RequestOptions): Promise<ApiResponse<EngagementChallenge[]>>;
+    areas(options?: RequestOptions): Promise<ApiResponse<EngagementAreas>>;
+    /** Count for this town, or for none. What the person already added moves with them. */
+    setArea(areaKey: string | null, options?: RequestOptions): Promise<ApiResponse<{
+        mine: string | null;
+    }>>;
+    /** Take a personality game from the start. It counts once, however often it is taken. */
+    takeAgain(quizId: string, options?: RequestOptions): Promise<ApiResponse<EngagementQuiz>>;
+    reminder(options?: RequestOptions): Promise<ApiResponse<EngagementReminder>>;
+    setReminder(reminder: EngagementReminder, options?: RequestOptions): Promise<ApiResponse<EngagementReminder>>;
+    /** The person's year, or with `entityId` that of a pet they own or manage. */
+    recap(params?: {
+        year?: number;
+        entityId?: string;
+    }, options?: RequestOptions): Promise<ApiResponse<EngagementRecap>>;
+    /** Show an earned stamp, or a year, by a link. */
+    share(item: {
+        awardId: string;
+    } | {
+        year: number;
+        entityId?: string;
+    }, options?: RequestOptions): Promise<ApiResponse<EngagementShare>>;
+    shares(entityId?: string, options?: RequestOptions): Promise<ApiResponse<EngagementShare[]>>;
+    approveShare(id: string, options?: RequestOptions): Promise<ApiResponse<EngagementShare>>;
+    /** Take it down. The link shows nothing from then on. */
+    withdrawShare(id: string, options?: RequestOptions): Promise<ApiResponse<{
+        state: string;
+    }>>;
+    /** What a shared link shows, to anyone. A failure with reason `gone` means it is not shown any more. */
+    publicShare(token: string, options?: RequestOptions): Promise<ApiResponse<EngagementPublicShare>>;
+    friends(entityId: string, options?: RequestOptions): Promise<ApiResponse<EngagementFriendship[]>>;
+    /** Ask the people of another pet to compare. It starts once every owner on both sides agreed. */
+    askToCompare(entityId: string, friendId: string, options?: RequestOptions): Promise<ApiResponse<EngagementFriendship>>;
+    approveFriendship(id: string, entityId: string, options?: RequestOptions): Promise<ApiResponse<EngagementFriendship>>;
+    endFriendship(id: string, options?: RequestOptions): Promise<ApiResponse<{
+        state: string;
+    }>>;
+    compare(friendshipId: string, options?: RequestOptions): Promise<ApiResponse<EngagementComparison>>;
+    /** The perks there are, and where the person stands with each. Without codes. */
+    rewards(options?: RequestOptions): Promise<ApiResponse<EngagementReward[]>>;
+    /** One the person asked for, with its code as it stands now. */
+    reward(key: string, options?: RequestOptions): Promise<ApiResponse<EngagementReward>>;
+    /** Ask for it. The same code however often it is asked. */
+    claimReward(key: string, options?: RequestOptions): Promise<ApiResponse<EngagementReward>>;
+    private refuse;
+}
+
+/**
  * Polls Service Module
  *
  * Reader polls for any ScaleMule application. A poll can carry text, an image,
@@ -9280,6 +9723,8 @@ declare class ScaleMule {
     readonly listings: ListingsService;
     readonly communityMaps: CommunityMapsService;
     readonly localIntelligence: LocalIntelligenceService;
+    /** Stamps, the weekly streak, weekly picks, quizzes and the saved collection. */
+    readonly engagement: EngagementService;
     readonly polls: PollsService;
     readonly events: EventsService;
     readonly graph: GraphService;
@@ -9363,4 +9808,4 @@ declare class ScaleMule {
     getClient(): ScaleMuleClient;
 }
 
-export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AlertObservation, type AlertReceipt, AlertsService, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentChange, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CareCalendar, type CareChannel, type CareCommand, type CareDetails, type CareOffer, CarePayoutService, type CarePayoutStatus, type CareProfile, type CareRate, type CareReport, type CareService, type CareSlot, type CareThread, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type CommandResult, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreateLeaderboardInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryPolicy, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, type EntryVersion, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, IdentityService, type IdentityType, type IncomingRequestLike, type IntegrationMessage, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEADERBOARD_DISPLAY_NAME_LENGTH, LEADERBOARD_NOT_SIGNED_IN, LEADERBOARD_TEAM_CHANGE_TOO_SOON, LEADERBOARD_TEAM_LENGTH, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, type LeaderboardFailure, type LeaderboardKeepRule, type LeaderboardPeriodKind, type LeaderboardPlayer, type LeaderboardRankings, type LeaderboardScoreResult, type LeaderboardScoreType, LeaderboardService, type LeaderboardStanding, type LeaderboardTeamEntry, type LeaderboardTeamStandings, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, OrchestratorService, PHOTO_BREAKPOINTS, type PageVersion, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type PrivateDomain, type PrivateEntry, PrivateRecordsService, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type ProviderAction, type ProviderCard, type ProviderDirectory, ProviderDirectoryService, type ProviderDraft, type ProviderFilters, type ProviderReview, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RecordCapabilities, type RecordPage, type RecordScope, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdateLeaderboardInput, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, leaderboardFailure, leaderboardPeriodKey, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, privateCommandId, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };
+export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AlertObservation, type AlertReceipt, AlertsService, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentChange, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CareCalendar, type CareChannel, type CareCommand, type CareDetails, type CareOffer, CarePayoutService, type CarePayoutStatus, type CareProfile, type CareRate, type CareReport, type CareService, type CareSlot, type CareThread, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type CommandResult, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreateLeaderboardInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryPolicy, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, ENGAGEMENT_MAX_ENTITIES, ENGAGEMENT_MAX_SEEN, type EngagementAnswer, type EngagementAreas, type EngagementChallenge, type EngagementCollection, type EngagementComparison, type EngagementFailure, type EngagementFriendship, type EngagementOutcome, type EngagementPick, type EngagementPicks, type EngagementPublicShare, type EngagementQuestion, type EngagementQuiz, type EngagementRecap, type EngagementReminder, type EngagementReward, type EngagementSaveResult, type EngagementSavedItem, EngagementService, type EngagementShare, type EngagementStamp, type EngagementStep, type EngagementStreak, type EngagementSummary, type EngagementSwitches, type EngagementWeekState, type EntryVersion, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, IdentityService, type IdentityType, type IncomingRequestLike, type IntegrationMessage, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEADERBOARD_DISPLAY_NAME_LENGTH, LEADERBOARD_NOT_SIGNED_IN, LEADERBOARD_TEAM_CHANGE_TOO_SOON, LEADERBOARD_TEAM_LENGTH, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, type LeaderboardFailure, type LeaderboardKeepRule, type LeaderboardPeriodKind, type LeaderboardPlayer, type LeaderboardRankings, type LeaderboardScoreResult, type LeaderboardScoreType, LeaderboardService, type LeaderboardStanding, type LeaderboardTeamEntry, type LeaderboardTeamStandings, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, OrchestratorService, PHOTO_BREAKPOINTS, type PageVersion, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type PrivateDomain, type PrivateEntry, PrivateRecordsService, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type ProviderAction, type ProviderCard, type ProviderDirectory, ProviderDirectoryService, type ProviderDraft, type ProviderFilters, type ProviderReview, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RecordCapabilities, type RecordPage, type RecordScope, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdateLeaderboardInput, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, engagementFailure, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, isEngagementReference, leaderboardFailure, leaderboardPeriodKey, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, privateCommandId, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };
