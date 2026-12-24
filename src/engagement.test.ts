@@ -66,6 +66,8 @@ describe('engagement', () => {
     expect(calls).toHaveLength(2);
     expect(isEngagementReference('🐾'.repeat(128))).toBe(true);
     expect(isEngagementReference('🐾'.repeat(129))).toBe(false);
+    expect(isEngagementReference('a\ud800')).toBe(false);
+    expect(isEngagementReference('\udc00a')).toBe(false);
   });
 
   it('marks stamps in groups, once each, and stops at the first refusal', async () => {

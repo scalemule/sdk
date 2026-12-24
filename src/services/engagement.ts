@@ -115,8 +115,6 @@ export interface EngagementSummary {
   /** Earned and not shown yet: the person's, and those of the pets asked about. */
   new_stamps: EngagementStamp[];
   picks: EngagementPicks | null;
-  /** Pets asked about that are not this person's to manage, or could not be checked just now. */
-  entities_skipped?: string[];
   saved_count: number;
 }
 
@@ -207,6 +205,8 @@ const KIND = /^[a-z0-9._-]{1,32}$/;
  */
 export function isEngagementReference(value: string): boolean {
   if (!value || value === '.' || value === '..' || [...value].length > 128) return false;
+  // Half of a surrogate pair cannot be sent in a path.
+  if (/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value)) return false;
   // eslint-disable-next-line no-control-regex
   return !/[\s\u0000-\u001f\u007f-\u009f/\\?#%]/u.test(value);
 }
@@ -226,7 +226,9 @@ export class EngagementService extends ServiceModule {
 
   /** Streak, stamps, picks and what is new, in one read. `entityIds`: pets the person manages. */
   async summary(entityIds: string[] = [], options?: RequestOptions): Promise<ApiResponse<EngagementSummary>> {
-    const entities = [...new Set(entityIds)].slice(0, ENGAGEMENT_MAX_ENTITIES).map((id) => pathSegment(id, 'entityId'));
+    // Checked like a path segment; the query encodes each one once.
+    const entities = [...new Set(entityIds)].slice(0, ENGAGEMENT_MAX_ENTITIES);
+    entities.forEach((id) => pathSegment(id, 'entityId'));
     return this._get<EngagementSummary>(
       this.withQuery('/me', { entities: entities.length ? entities.join(',') : undefined }),
       options
