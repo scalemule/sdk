@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.0.94 - unreleased
+## 0.0.94 - 2026-12-24
 
 - **`sm.engagement`**: stamps, the weekly streak, the week's picks, quizzes and the private saved collection of an application that has Engagement switched on. Same calls as the iOS SDK's `ScaleMuleEngagement`: `switches()`, `picks()` (both without an account), `summary(entityIds)`, `stamps()`, `entityStamps(id)`, `streak()`, `markSeen(stamps)`, `quiz(id)`, `answer(quizId, position, choice)`, `collection(kind)`, `save(kind, refId)`, `remove(kind, refId)`. `engagementFailure(error)` says what a failed call means for a page (part is off, gone, collection full, sign in, try again), and `isEngagementReference(value)` whether a thing can be saved.
 
