@@ -6429,8 +6429,6 @@ interface EngagementSummary {
     /** Earned and not shown yet: the person's, and those of the pets asked about. */
     new_stamps: EngagementStamp[];
     picks: EngagementPicks | null;
-    /** Pets asked about that are not this person's to manage, or could not be checked just now. */
-    entities_skipped?: string[];
     saved_count: number;
 }
 interface EngagementQuestion {

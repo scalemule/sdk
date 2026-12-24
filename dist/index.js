@@ -7982,6 +7982,7 @@ function engagementFailure(error) {
 var KIND = /^[a-z0-9._-]{1,32}$/;
 function isEngagementReference(value) {
   if (!value || value === "." || value === ".." || [...value].length > 128) return false;
+  if (/[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(value)) return false;
   return !/[\s\u0000-\u001f\u007f-\u009f/\\?#%]/u.test(value);
 }
 var EngagementService = class extends ServiceModule {
@@ -7999,7 +8000,8 @@ var EngagementService = class extends ServiceModule {
   }
   /** Streak, stamps, picks and what is new, in one read. `entityIds`: pets the person manages. */
   async summary(entityIds = [], options) {
-    const entities = [...new Set(entityIds)].slice(0, ENGAGEMENT_MAX_ENTITIES).map((id2) => pathSegment(id2, "entityId"));
+    const entities = [...new Set(entityIds)].slice(0, ENGAGEMENT_MAX_ENTITIES);
+    entities.forEach((id2) => pathSegment(id2, "entityId"));
     return this._get(
       this.withQuery("/me", { entities: entities.length ? entities.join(",") : void 0 }),
       options
