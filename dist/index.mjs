@@ -7806,6 +7806,44 @@ function applyIntelligenceChanges(current, changes, now = Date.now()) {
   return { scope: current.scope, sequence: sequence.toString(), records: next };
 }
 
+// src/services/ads.ts
+function localHouseRequest(site) {
+  return {
+    property: { id: site.propertyId, host: site.host },
+    local_house_only: true,
+    page: { type: "front", path: "/", sensitivity: "clear" },
+    placements: [site.key],
+    reader: { tier: "cookieless" }
+  };
+}
+var AdsService = class extends ServiceModule {
+  constructor() {
+    super(...arguments);
+    this.basePath = "/v1/ads";
+  }
+  /** Reads the planner without recording a request or issuing a delivery. */
+  checkHouse(site, options) {
+    const query = new URLSearchParams({
+      property_id: site.propertyId,
+      host: site.host,
+      house_placement: site.key
+    });
+    return this._get("/placements?" + query.toString(), options);
+  }
+  /** Ask after opt-in. Render approved fields only after checking the pinned revision. */
+  planHouse(site, options) {
+    return this.post("/plan", localHouseRequest(site), { ...options, skipRetry: true });
+  }
+  /** Use the server-held delivery id. Validate the returned location before redirecting. */
+  houseClick(deliveryId, showingId, options) {
+    return this.post(
+      "/clicks",
+      { delivery_id: deliveryId, showing_id: showingId, tier: "cookieless" },
+      { ...options, skipRetry: true }
+    );
+  }
+};
+
 // src/services/engagement.ts
 var ENGAGEMENT_MAX_ENTITIES = 10;
 var ENGAGEMENT_MAX_SEEN = 50;
@@ -10348,6 +10386,7 @@ var ScaleMule = class {
     this.listings = new ListingsService(this._client);
     this.communityMaps = new CommunityMapsService(this._client);
     this.localIntelligence = new LocalIntelligenceService(this._client);
+    this.ads = new AdsService(this._client);
     this.engagement = new EngagementService(this._client);
     this.polls = new PollsService(this._client);
     this.events = new EventsService(this._client);
@@ -10493,6 +10532,7 @@ var ScaleMule = class {
 var index_default = ScaleMule;
 export {
   AccountsService,
+  AdsService,
   AgentAuthService,
   AgentModelsService,
   AgentProjectsService,
@@ -10607,6 +10647,7 @@ export {
   isVariantKey,
   leaderboardFailure,
   leaderboardPeriodKey,
+  localHouseRequest,
   normalizeAndValidatePhone,
   normalizeExperiments,
   normalizePhoneNumber,
