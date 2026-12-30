@@ -6202,7 +6202,11 @@ var AnalyticsService = class extends ServiceModule {
     if (!userId && !this.client.isAuthenticated()) {
       payload.anonymous_id = this.client.getAnonymousId();
     }
-    return this.post("/v2/events", payload, options);
+    const result = await this.post("/v2/events", payload, options);
+    if (result.error) return { error: result.error, data: null };
+    if (result.data?.tracked !== 1 && result.data?.tracked !== true)
+      return { error: { code: "invalid_receipt", status: 502, message: "Missing analytics event receipt" }, data: null };
+    return { error: null, data: { ...result.data, tracked: true } };
   }
   /**
    * Track that a visitor saw an experiment variant. Send it once per visitor and flag; the event
@@ -6213,8 +6217,17 @@ var AnalyticsService = class extends ServiceModule {
     return this.track(event.event_name, event.properties, userId, options);
   }
   async trackBatch(events, options) {
-    const mapped = events.map(({ event, ...rest }) => ({ event_name: event, ...rest }));
-    return this.post("/v2/events/batch", { events: mapped }, options);
+    const mapped = events.map(({ event, timestamp, client_timestamp, ...rest }) => ({
+      event_name: event,
+      client_timestamp: client_timestamp ?? timestamp,
+      ...rest
+    }));
+    const result = await this.post("/v2/events/batch", { events: mapped }, options);
+    const receipt = result.data;
+    if (result.error || !receipt || !Number.isInteger(receipt.tracked) || receipt.tracked < 0 || receipt.tracked > events.length || receipt.retry_indices != null && (!Array.isArray(receipt.retry_indices) || receipt.retry_indices.some((i) => !Number.isInteger(i) || i < 0 || i >= events.length) || new Set(receipt.retry_indices).size !== receipt.retry_indices.length || receipt.retry_indices.length + receipt.tracked > events.length)) {
+      return { error: result.error ?? { code: "invalid_receipt", status: 502, message: "Missing analytics batch receipt" }, data: null };
+    }
+    return { error: null, data: { ...receipt, count: receipt.tracked } };
   }
   async trackPageView(data, options) {
     return this.post("/page-view", data, options);
@@ -6262,8 +6275,24 @@ var AnalyticsService = class extends ServiceModule {
   // --------------------------------------------------------------------------
   // Custom Metrics
   // --------------------------------------------------------------------------
+  /** Server only. Retain one batch UUID across retries of the same cells. */
+  async trackCounters(batchId, cells) {
+    const bounded = cells.map(({ day, listing, channel, outcome, count }) => ({ day, listing, channel, outcome, count }));
+    return this.post("/metrics/counters", { batch_id: batchId, cells: bounded });
+  }
+  /** UTC dates, exclusive end. Empty results do not establish zero traffic. */
+  async readCounters(start, end) {
+    return this._get(this.withQuery("/metrics/counters", { start, end }));
+  }
   async trackMetric(data, options) {
-    return this.post("/metrics", data, options);
+    const body = {
+      metric_name: "name" in data ? data.name : data.metric_name,
+      value: data.value,
+      dimensions: "name" in data ? data.tags : data.dimensions,
+      timestamp: data.timestamp
+    };
+    const { error } = await this.post("/metrics", body, options);
+    return { error, data: error ? null : { tracked: true } };
   }
   async queryMetrics(filters) {
     return this._get(this.withQuery("/metrics/query", filters));

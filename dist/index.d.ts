@@ -3819,6 +3819,32 @@ declare class BillingService extends ServiceModule {
  *   GET  /metrics/query        → query metrics
  */
 
+interface CounterCell {
+    day: string;
+    listing?: string | null;
+    channel: 'untagged' | 'unknown' | 'owned' | 'search' | 'community' | 'partner' | 'referral' | 'qr' | 'paid';
+    outcome: 'landing' | 'missing' | 'unavailable' | 'throttled' | 'prefetch' | 'automated' | 'store_approved' | 'store_failed';
+    count: number;
+}
+interface BatchEvent {
+    event: string;
+    properties?: Record<string, unknown>;
+    user_id?: string;
+    anonymous_id?: string;
+    session_id?: string;
+    client_event_id?: string;
+    client_timestamp?: string;
+    /** @deprecated use client_timestamp */
+    timestamp?: string;
+}
+interface BatchReceipt {
+    tracked: number;
+    retry_indices?: number[];
+    event_id?: string | null;
+    session_id?: string | null;
+    /** Compatibility alias for tracked. A receipt acknowledges queueing only. */
+    count: number;
+}
 interface AnalyticsEvent {
     id: string;
     event_name: string;
@@ -3863,6 +3889,8 @@ declare class AnalyticsService extends ServiceModule {
     protected basePath: string;
     track(event: string, properties?: Record<string, unknown>, userId?: string, options?: RequestOptions): Promise<ApiResponse<{
         tracked: boolean;
+        event_id?: string;
+        session_id?: string;
     }>>;
     /**
      * Track that a visitor saw an experiment variant. Send it once per visitor and flag; the event
@@ -3871,14 +3899,7 @@ declare class AnalyticsService extends ServiceModule {
     trackExposure(flagKey: string, variant: string, userId?: string, options?: RequestOptions): Promise<ApiResponse<{
         tracked: boolean;
     }>>;
-    trackBatch(events: Array<{
-        event: string;
-        properties?: Record<string, unknown>;
-        user_id?: string;
-        timestamp?: string;
-    }>, options?: RequestOptions): Promise<ApiResponse<{
-        count: number;
-    }>>;
+    trackBatch(events: BatchEvent[], options?: RequestOptions): Promise<ApiResponse<BatchReceipt>>;
     trackPageView(data?: {
         path?: string;
         title?: string;
@@ -3902,10 +3923,23 @@ declare class AnalyticsService extends ServiceModule {
     }): Promise<ApiResponse<Funnel>>;
     listFunnels(): Promise<ApiResponse<Funnel[]>>;
     getFunnelConversions(id: string): Promise<ApiResponse<FunnelConversion[]>>;
+    /** Server only. Retain one batch UUID across retries of the same cells. */
+    trackCounters(batchId: string, cells: CounterCell[]): Promise<ApiResponse<{
+        applied: boolean;
+        cells: number;
+    }>>;
+    /** UTC dates, exclusive end. Empty results do not establish zero traffic. */
+    readCounters(start: string, end: string): Promise<ApiResponse<CounterCell[]>>;
     trackMetric(data: {
         name: string;
         value: number;
         tags?: Record<string, string>;
+        timestamp?: string;
+    } | {
+        metric_name: string;
+        value: number;
+        dimensions?: Record<string, string>;
+        timestamp?: string;
     }, options?: RequestOptions): Promise<ApiResponse<{
         tracked: boolean;
     }>>;

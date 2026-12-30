@@ -1945,8 +1945,10 @@ describe('BillingService', () => {
 
 describe('AnalyticsService', () => {
   it('should POST /v2/events for track', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({ data: {} }));
-    await sm.analytics.track('button_clicked', { buttonId: 'signup' });
+    const event_id = crypto.randomUUID();
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: { tracked: 1, event_id } }));
+    const receipt = await sm.analytics.track('button_clicked', { buttonId: 'signup' });
+    expect(receipt.data).toEqual({ tracked: true, event_id });
     const [url, init] = mockFetch.mock.calls[0];
     expect(url).toBe('https://api.scalemule.com/v1/analytics/v2/events');
     expect(init.method).toBe('POST');
@@ -2044,6 +2046,48 @@ describe('AnalyticsService', () => {
     mockFetch.mockResolvedValueOnce(jsonResponse({ data: {} }));
     await sm.analytics.trackMetric({ name: 'response_time', value: 42 });
     expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/analytics/metrics');
+  });
+
+  it('does not forward incidental fields in aggregate batches', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: { applied: false, cells: 1 } }));
+    const client = new ScaleMule({ apiKey: 'sk_test', autoAnonymousId: false });
+    const cell = { day: '2026-12-30', channel: 'owned', outcome: 'landing', count: 5 } as const;
+    const extra = { ...cell, session: 'omitted' };
+    const batch = crypto.randomUUID();
+    const result = await client.analytics.trackCounters(batch, [extra]);
+    expect(result.data?.applied).toBe(false);
+    const [url, request] = mockFetch.mock.calls[0];
+    expect(url).toBe('https://api.scalemule.com/v1/analytics/metrics/counters');
+    expect(JSON.parse(request.body)).toEqual({ batch_id: batch, cells: [cell] });
+    expect(new Headers(request.headers).has('x-anonymous-id')).toBe(false);
+  });
+
+  it('normalizes legacy and current metric inputs and handles unit success', async () => {
+    const timestamp = '2026-12-30T00:00:00Z';
+    const body = { metric_name: 'landings', value: 7, dimensions: { route: 'listing' }, timestamp };
+    for (const input of [body, { name: body.metric_name, tags: body.dimensions, value: body.value, timestamp }]) {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ success: true, data: null }));
+      const result = await sm.analytics.trackMetric(input);
+      expect(result.data?.tracked).toBe(true);
+      expect(JSON.parse(mockFetch.mock.calls.at(-1)![1].body)).toEqual(body);
+    }
+  });
+
+  it('preserves receipt IDs, time and tab without generating identity', async () => {
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: { tracked: 1, retry_indices: [1] } }));
+    const fields = { client_event_id: crypto.randomUUID(), session_id: crypto.randomUUID() };
+    const timestamp = new Date().toISOString();
+    const result = await sm.analytics.trackBatch([{ event: 'example', ...fields, timestamp }, { event: 'other' }]);
+    expect(JSON.parse(mockFetch.mock.calls[0][1].body).events[0]).toEqual({ event_name: 'example', ...fields, client_timestamp: timestamp });
+    expect(result.data).toEqual({ tracked: 1, count: 1, retry_indices: [1] });
+  });
+
+  it('rejects inconsistent and ambiguous retry receipts', async () => {
+    for (const retry_indices of [[0, 0], [1], [-1], [0.1], 'none']) {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ data: { tracked: 0, retry_indices } }));
+      const result = await sm.analytics.trackBatch([{ event: 'a' }]);
+      expect(result.error?.code).toBe('invalid_receipt');
+    }
   });
 
   it('should GET /metrics/query for queryMetrics', async () => {
