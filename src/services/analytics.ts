@@ -33,7 +33,8 @@ export interface CounterCell {
   day: string;
   listing?: string | null;
   channel: 'untagged' | 'unknown' | 'owned' | 'search' | 'community' | 'partner' | 'referral' | 'qr' | 'paid';
-  outcome: 'landing' | 'missing' | 'unavailable' | 'throttled' | 'prefetch' | 'automated' | 'store_approved' | 'store_failed';
+  outcome:
+    'landing' | 'missing' | 'unavailable' | 'throttled' | 'prefetch' | 'automated' | 'store_approved' | 'store_failed';
   count: number;
 }
 
@@ -127,10 +128,17 @@ export class AnalyticsService extends ServiceModule {
     if (!userId && !this.client.isAuthenticated()) {
       payload.anonymous_id = this.client.getAnonymousId();
     }
-    const result = await this.post<{ tracked: number | boolean; event_id?: string; session_id?: string }>('/v2/events', payload, options);
+    const result = await this.post<{ tracked: number | boolean; event_id?: string; session_id?: string }>(
+      '/v2/events',
+      payload,
+      options
+    );
     if (result.error) return { error: result.error, data: null };
     if (result.data?.tracked !== 1 && result.data?.tracked !== true)
-      return { error: { code: 'invalid_receipt', status: 502, message: 'Missing analytics event receipt' }, data: null };
+      return {
+        error: { code: 'invalid_receipt', status: 502, message: 'Missing analytics event receipt' },
+        data: null
+      };
     return { error: null, data: { ...result.data, tracked: true } };
   }
 
@@ -148,22 +156,30 @@ export class AnalyticsService extends ServiceModule {
     return this.track(event.event_name, event.properties, userId, options);
   }
 
-  async trackBatch(
-    events: BatchEvent[],
-    options?: RequestOptions
-  ): Promise<ApiResponse<BatchReceipt>> {
+  async trackBatch(events: BatchEvent[], options?: RequestOptions): Promise<ApiResponse<BatchReceipt>> {
     const mapped = events.map(({ event, timestamp, client_timestamp, ...rest }) => ({
-      event_name: event, client_timestamp: client_timestamp ?? timestamp, ...rest
+      event_name: event,
+      client_timestamp: client_timestamp ?? timestamp,
+      ...rest
     }));
     const result = await this.post<Omit<BatchReceipt, 'count'>>('/v2/events/batch', { events: mapped }, options);
     const receipt = result.data;
-    if (result.error || !receipt || !Number.isInteger(receipt.tracked) ||
-        receipt.tracked < 0 || receipt.tracked > events.length ||
-        (receipt.retry_indices != null && (!Array.isArray(receipt.retry_indices) ||
-          receipt.retry_indices.some(i => !Number.isInteger(i) || i < 0 || i >= events.length) ||
+    if (
+      result.error ||
+      !receipt ||
+      !Number.isInteger(receipt.tracked) ||
+      receipt.tracked < 0 ||
+      receipt.tracked > events.length ||
+      (receipt.retry_indices != null &&
+        (!Array.isArray(receipt.retry_indices) ||
+          receipt.retry_indices.some((i) => !Number.isInteger(i) || i < 0 || i >= events.length) ||
           new Set(receipt.retry_indices).size !== receipt.retry_indices.length ||
-          receipt.retry_indices.length + receipt.tracked > events.length))) {
-      return { error: result.error ?? { code: 'invalid_receipt', status: 502, message: 'Missing analytics batch receipt' }, data: null };
+          receipt.retry_indices.length + receipt.tracked > events.length))
+    ) {
+      return {
+        error: result.error ?? { code: 'invalid_receipt', status: 502, message: 'Missing analytics batch receipt' },
+        data: null
+      };
     }
     return { error: null, data: { ...receipt, count: receipt.tracked } };
   }
@@ -241,8 +257,17 @@ export class AnalyticsService extends ServiceModule {
   // --------------------------------------------------------------------------
 
   /** Server only. Retain one batch UUID across retries of the same cells. */
-  async trackCounters(batchId: string, cells: CounterCell[]): Promise<ApiResponse<{ applied: boolean; cells: number }>> {
-    const bounded = cells.map(({ day, listing, channel, outcome, count }) => ({ day, listing, channel, outcome, count }));
+  async trackCounters(
+    batchId: string,
+    cells: CounterCell[]
+  ): Promise<ApiResponse<{ applied: boolean; cells: number }>> {
+    const bounded = cells.map(({ day, listing, channel, outcome, count }) => ({
+      day,
+      listing,
+      channel,
+      outcome,
+      count
+    }));
     return this.post('/metrics/counters', { batch_id: batchId, cells: bounded });
   }
 
@@ -252,7 +277,8 @@ export class AnalyticsService extends ServiceModule {
   }
 
   async trackMetric(
-    data: { name: string; value: number; tags?: Record<string, string>; timestamp?: string }
+    data:
+      | { name: string; value: number; tags?: Record<string, string>; timestamp?: string }
       | { metric_name: string; value: number; dimensions?: Record<string, string>; timestamp?: string },
     options?: RequestOptions
   ): Promise<ApiResponse<{ tracked: boolean }>> {
@@ -260,7 +286,7 @@ export class AnalyticsService extends ServiceModule {
       metric_name: 'name' in data ? data.name : data.metric_name,
       value: data.value,
       dimensions: 'name' in data ? data.tags : data.dimensions,
-      timestamp: data.timestamp,
+      timestamp: data.timestamp
     };
     const { error } = await this.post<null>('/metrics', body, options);
     return { error, data: error ? null : { tracked: true } };
@@ -275,8 +301,12 @@ export class AnalyticsService extends ServiceModule {
     const series = result.data;
     const legacy = Array.isArray(series);
     const points = legacy ? series : series?.data;
-    if (!Array.isArray(points) || (!legacy && (series?.metric_name !== query.metric_name ||
-        (query.aggregation !== undefined && series?.aggregation !== query.aggregation)))) {
+    if (
+      !Array.isArray(points) ||
+      (!legacy &&
+        (series?.metric_name !== query.metric_name ||
+          (query.aggregation !== undefined && series?.aggregation !== query.aggregation)))
+    ) {
       return { data: null, error: { code: 'invalid_series', status: 502, message: 'Unexpected metric series' } };
     }
     return { data: points, error: null };

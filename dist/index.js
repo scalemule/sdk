@@ -6362,10 +6362,17 @@ var AnalyticsService = class extends ServiceModule {
     if (!userId && !this.client.isAuthenticated()) {
       payload.anonymous_id = this.client.getAnonymousId();
     }
-    const result = await this.post("/v2/events", payload, options);
+    const result = await this.post(
+      "/v2/events",
+      payload,
+      options
+    );
     if (result.error) return { error: result.error, data: null };
     if (result.data?.tracked !== 1 && result.data?.tracked !== true)
-      return { error: { code: "invalid_receipt", status: 502, message: "Missing analytics event receipt" }, data: null };
+      return {
+        error: { code: "invalid_receipt", status: 502, message: "Missing analytics event receipt" },
+        data: null
+      };
     return { error: null, data: { ...result.data, tracked: true } };
   }
   /**
@@ -6385,7 +6392,10 @@ var AnalyticsService = class extends ServiceModule {
     const result = await this.post("/v2/events/batch", { events: mapped }, options);
     const receipt = result.data;
     if (result.error || !receipt || !Number.isInteger(receipt.tracked) || receipt.tracked < 0 || receipt.tracked > events.length || receipt.retry_indices != null && (!Array.isArray(receipt.retry_indices) || receipt.retry_indices.some((i) => !Number.isInteger(i) || i < 0 || i >= events.length) || new Set(receipt.retry_indices).size !== receipt.retry_indices.length || receipt.retry_indices.length + receipt.tracked > events.length)) {
-      return { error: result.error ?? { code: "invalid_receipt", status: 502, message: "Missing analytics batch receipt" }, data: null };
+      return {
+        error: result.error ?? { code: "invalid_receipt", status: 502, message: "Missing analytics batch receipt" },
+        data: null
+      };
     }
     return { error: null, data: { ...receipt, count: receipt.tracked } };
   }
@@ -6437,7 +6447,13 @@ var AnalyticsService = class extends ServiceModule {
   // --------------------------------------------------------------------------
   /** Server only. Retain one batch UUID across retries of the same cells. */
   async trackCounters(batchId, cells) {
-    const bounded = cells.map(({ day, listing, channel, outcome, count }) => ({ day, listing, channel, outcome, count }));
+    const bounded = cells.map(({ day, listing, channel, outcome, count }) => ({
+      day,
+      listing,
+      channel,
+      outcome,
+      count
+    }));
     return this.post("/metrics/counters", { batch_id: batchId, cells: bounded });
   }
   /** UTC dates, exclusive end. Empty results do not establish zero traffic. */
