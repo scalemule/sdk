@@ -29,6 +29,35 @@ import { pathSegment } from '../utils/path';
 // Types
 // ============================================================================
 
+export interface CounterCell {
+  day: string;
+  listing?: string | null;
+  channel: 'untagged' | 'unknown' | 'owned' | 'search' | 'community' | 'partner' | 'referral' | 'qr' | 'paid';
+  outcome: 'landing' | 'missing' | 'unavailable' | 'throttled' | 'prefetch' | 'automated' | 'store_approved' | 'store_failed';
+  count: number;
+}
+
+export interface BatchEvent {
+  event: string;
+  properties?: Record<string, unknown>;
+  user_id?: string;
+  anonymous_id?: string;
+  session_id?: string;
+  client_event_id?: string;
+  client_timestamp?: string;
+  /** @deprecated use client_timestamp */
+  timestamp?: string;
+}
+
+export interface BatchReceipt {
+  tracked: number;
+  retry_indices?: number[];
+  event_id?: string | null;
+  session_id?: string | null;
+  /** Compatibility alias for tracked. A receipt acknowledges queueing only. */
+  count: number;
+}
+
 export interface AnalyticsEvent {
   id: string;
   event_name: string;
@@ -92,13 +121,17 @@ export class AnalyticsService extends ServiceModule {
     properties?: Record<string, unknown>,
     userId?: string,
     options?: RequestOptions
-  ): Promise<ApiResponse<{ tracked: boolean }>> {
+  ): Promise<ApiResponse<{ tracked: boolean; event_id?: string; session_id?: string }>> {
     const payload: Record<string, unknown> = { event_name: event, properties, user_id: userId };
     // Include anonymous_id when not authenticated for identity linking
     if (!userId && !this.client.isAuthenticated()) {
       payload.anonymous_id = this.client.getAnonymousId();
     }
-    return this.post<{ tracked: boolean }>('/v2/events', payload, options);
+    const result = await this.post<{ tracked: number | boolean; event_id?: string; session_id?: string }>('/v2/events', payload, options);
+    if (result.error) return { error: result.error, data: null };
+    if (result.data?.tracked !== 1 && result.data?.tracked !== true)
+      return { error: { code: 'invalid_receipt', status: 502, message: 'Missing analytics event receipt' }, data: null };
+    return { error: null, data: { ...result.data, tracked: true } };
   }
 
   /**
@@ -116,11 +149,23 @@ export class AnalyticsService extends ServiceModule {
   }
 
   async trackBatch(
-    events: Array<{ event: string; properties?: Record<string, unknown>; user_id?: string; timestamp?: string }>,
+    events: BatchEvent[],
     options?: RequestOptions
-  ): Promise<ApiResponse<{ count: number }>> {
-    const mapped = events.map(({ event, ...rest }) => ({ event_name: event, ...rest }));
-    return this.post<{ count: number }>('/v2/events/batch', { events: mapped }, options);
+  ): Promise<ApiResponse<BatchReceipt>> {
+    const mapped = events.map(({ event, timestamp, client_timestamp, ...rest }) => ({
+      event_name: event, client_timestamp: client_timestamp ?? timestamp, ...rest
+    }));
+    const result = await this.post<Omit<BatchReceipt, 'count'>>('/v2/events/batch', { events: mapped }, options);
+    const receipt = result.data;
+    if (result.error || !receipt || !Number.isInteger(receipt.tracked) ||
+        receipt.tracked < 0 || receipt.tracked > events.length ||
+        (receipt.retry_indices != null && (!Array.isArray(receipt.retry_indices) ||
+          receipt.retry_indices.some(i => !Number.isInteger(i) || i < 0 || i >= events.length) ||
+          new Set(receipt.retry_indices).size !== receipt.retry_indices.length ||
+          receipt.retry_indices.length + receipt.tracked > events.length))) {
+      return { error: result.error ?? { code: 'invalid_receipt', status: 502, message: 'Missing analytics batch receipt' }, data: null };
+    }
+    return { error: null, data: { ...receipt, count: receipt.tracked } };
   }
 
   async trackPageView(
@@ -195,15 +240,46 @@ export class AnalyticsService extends ServiceModule {
   // Custom Metrics
   // --------------------------------------------------------------------------
 
+  /** Server only. Retain one batch UUID across retries of the same cells. */
+  async trackCounters(batchId: string, cells: CounterCell[]): Promise<ApiResponse<{ applied: boolean; cells: number }>> {
+    const bounded = cells.map(({ day, listing, channel, outcome, count }) => ({ day, listing, channel, outcome, count }));
+    return this.post('/metrics/counters', { batch_id: batchId, cells: bounded });
+  }
+
+  /** UTC dates, exclusive end. Empty results do not establish zero traffic. */
+  async readCounters(start: string, end: string): Promise<ApiResponse<CounterCell[]>> {
+    return this._get(this.withQuery('/metrics/counters', { start, end }));
+  }
+
   async trackMetric(
-    data: { name: string; value: number; tags?: Record<string, string> },
+    data: { name: string; value: number; tags?: Record<string, string>; timestamp?: string }
+      | { metric_name: string; value: number; dimensions?: Record<string, string>; timestamp?: string },
     options?: RequestOptions
   ): Promise<ApiResponse<{ tracked: boolean }>> {
-    return this.post<{ tracked: boolean }>('/metrics', data, options);
+    const body = {
+      metric_name: 'name' in data ? data.name : data.metric_name,
+      value: data.value,
+      dimensions: 'name' in data ? data.tags : data.dimensions,
+      timestamp: data.timestamp,
+    };
+    const { error } = await this.post<null>('/metrics', body, options);
+    return { error, data: error ? null : { tracked: true } };
   }
 
   async queryMetrics(filters?: Record<string, unknown>): Promise<ApiResponse<MetricDataPoint[]>> {
-    return this._get<MetricDataPoint[]>(this.withQuery('/metrics/query', filters));
+    const { name, ...query } = filters ?? {};
+    if (name !== undefined && query.metric_name === undefined) query.metric_name = name;
+    type Series = { metric_name: string; aggregation: string; data: MetricDataPoint[] };
+    const result = await this._get<Series | MetricDataPoint[]>(this.withQuery('/metrics/query', query));
+    if (result.error) return { data: null, error: result.error };
+    const series = result.data;
+    const legacy = Array.isArray(series);
+    const points = legacy ? series : series?.data;
+    if (!Array.isArray(points) || (!legacy && (series?.metric_name !== query.metric_name ||
+        (query.aggregation !== undefined && series?.aggregation !== query.aggregation)))) {
+      return { data: null, error: { code: 'invalid_series', status: 502, message: 'Unexpected metric series' } };
+    }
+    return { data: points, error: null };
   }
 
   // --------------------------------------------------------------------------
