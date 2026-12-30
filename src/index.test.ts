@@ -2091,8 +2091,14 @@ describe('AnalyticsService', () => {
   });
 
   it('should GET /metrics/query for queryMetrics', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({ data: {} }));
-    await sm.analytics.queryMetrics({ name: 'response_time' });
+    const point = { value: 42, timestamp: '2026-12-30', dimensions: { route: 'listing' } };
+    const series = { metric_name: 'response_time', aggregation: 'sum', data: [point] };
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: series }));
+    const result = await sm.analytics.queryMetrics({ name: 'response_time', aggregation: 'sum' });
+    expect(result.data).toEqual([point]);
+    expect(new URL(mockFetch.mock.calls[0][0]).searchParams.get('metric_name')).toBe('response_time');
+    mockFetch.mockResolvedValueOnce(jsonResponse({ data: series }));
+    expect((await sm.analytics.queryMetrics({ metric_name: 'other' })).error?.code).toBe('invalid_series');
     expect(mockFetch.mock.calls[0][0]).toContain('/v1/analytics/metrics/query');
   });
 });

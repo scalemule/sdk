@@ -6455,7 +6455,17 @@ var AnalyticsService = class extends ServiceModule {
     return { error, data: error ? null : { tracked: true } };
   }
   async queryMetrics(filters) {
-    return this._get(this.withQuery("/metrics/query", filters));
+    const { name, ...query } = filters ?? {};
+    if (name !== void 0 && query.metric_name === void 0) query.metric_name = name;
+    const result = await this._get(this.withQuery("/metrics/query", query));
+    if (result.error) return { data: null, error: result.error };
+    const series = result.data;
+    const legacy = Array.isArray(series);
+    const points = legacy ? series : series?.data;
+    if (!Array.isArray(points) || !legacy && (series?.metric_name !== query.metric_name || query.aggregation !== void 0 && series?.aggregation !== query.aggregation)) {
+      return { data: null, error: { code: "invalid_series", status: 502, message: "Unexpected metric series" } };
+    }
+    return { data: points, error: null };
   }
   // --------------------------------------------------------------------------
   // Legacy methods (backward compat)
