@@ -1,12 +1,12 @@
 // src/flags/hasher.ts
-import { createHash } from "crypto";
+import crypto from "node:crypto";
 function hashToBucket(flagKey, identifier, salt) {
-  const hash = createHash("sha256").update(`${salt}.${flagKey}.${identifier}`).digest();
+  const hash = crypto.createHash("sha256").update(`${salt}.${flagKey}.${identifier}`).digest();
   return hash.readUInt32BE(0) % 1e4;
 }
 
 // src/flags/conditions.ts
-import { parse as semverParse, compare as semverCompare } from "semver";
+import semver from "semver";
 function allConditionsMatch(conditions, context) {
   return conditions.every((c) => conditionMatches(c, context));
 }
@@ -142,10 +142,10 @@ function toString(value) {
 function semverCmp(actual, expected) {
   if (typeof actual !== "string" || typeof expected !== "string") return null;
   try {
-    const a = semverParse(actual);
-    const b = semverParse(expected);
+    const a = semver.parse(actual);
+    const b = semver.parse(expected);
     if (!a || !b) return null;
-    return semverCompare(a, b);
+    return semver.compare(a, b);
   } catch {
     return null;
   }

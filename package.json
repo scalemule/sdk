@@ -12,9 +12,9 @@
       "require": "./dist/index.js"
     },
     "./flags/server": {
-      "types": "./dist/flags/server.d.ts",
+      "types": "./dist/flags/server.d.mts",
       "import": "./dist/flags/server.mjs",
-      "require": "./dist/flags/server.js"
+      "default": "./dist/flags/server.mjs"
     },
     "./engagement/server": {
       "types": "./dist/engagement/server.d.ts",
@@ -28,7 +28,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsup",
+    "build": "rm -rf dist && tsup",
     "dev": "tsup src/index.ts --format cjs,esm --dts --watch",
     "test": "vitest run",
     "test:watch": "vitest",

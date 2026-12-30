@@ -1,5 +1,5 @@
 import type { Condition, EvaluationContext } from './types';
-import { parse as semverParse, compare as semverCompare } from 'semver';
+import semver from 'semver';
 
 export function allConditionsMatch(conditions: Condition[], context: EvaluationContext): boolean {
   return conditions.every((c) => conditionMatches(c, context));
@@ -159,10 +159,10 @@ function toString(value: unknown): string | null {
 function semverCmp(actual: unknown, expected: unknown): number | null {
   if (typeof actual !== 'string' || typeof expected !== 'string') return null;
   try {
-    const a = semverParse(actual);
-    const b = semverParse(expected);
+    const a = semver.parse(actual);
+    const b = semver.parse(expected);
     if (!a || !b) return null;
-    return semverCompare(a, b);
+    return semver.compare(a, b);
   } catch {
     return null;
   }

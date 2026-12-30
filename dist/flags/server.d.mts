@@ -1,4 +1,17 @@
-import { E as ExperimentAssignment } from '../experiments-RH_CTd1R.mjs';
+interface ExperimentAssignment<T = unknown> {
+    flag_key: string;
+    /** The variant the visitor is in, or null when the flag is off, missing or has no variants. */
+    variant: string | null;
+    /** The raw flag evaluation this assignment came from, when one was made. */
+    evaluation?: ExperimentEvaluationLike<T> | null;
+}
+/** The subset of a flag evaluation the experiment helpers read. */
+interface ExperimentEvaluationLike<T = unknown> {
+    flag_key?: string;
+    value?: T;
+    reason?: string;
+    variant_key?: string | null;
+}
 
 /** Wire format types matching the Rust FlagConfigWire from /v1/flags/config */
 interface FlagConfigWire {
