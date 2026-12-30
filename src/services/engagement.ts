@@ -11,6 +11,7 @@
  *
  * Routes (signed in unless noted):
  *   GET    /switches                         → what is on (no account needed)
+ *   GET    /picks/daily                     → the public app pick and save availability
  *   GET    /picks/current                    → the week's picks (no account needed)
  *   GET    /me?entities=                     → everything a home screen needs
  *   GET    /me/stamps, /me/streak
@@ -20,6 +21,8 @@
  *   GET    /me/collection?kind=              PUT, DELETE /me/collection/{kind}/{ref_id}
  */
 
+import type { DailyAppPick } from '../engagement/pick';
+export type { DailyAppPick } from '../engagement/pick';
 import { ServiceModule } from '../service';
 import type { ApiError, ApiResponse, RequestOptions } from '../types';
 import { pathSegment } from '../utils/path';
@@ -217,6 +220,11 @@ export class EngagementService extends ServiceModule {
   /** What is switched on. Needs no account. */
   async switches(options?: RequestOptions): Promise<ApiResponse<EngagementSwitches>> {
     return unwrap(await this._get<{ switches: EngagementSwitches }>('/switches', options), 'switches');
+  }
+
+  /** A listing reference, never a client-supplied redirect. */
+  async dailyPick(locale = 'und', options?: RequestOptions): Promise<ApiResponse<DailyAppPick>> {
+    return this._get<DailyAppPick>(this.withQuery('/picks/daily', { locale }), options);
   }
 
   /** The week's picks. Needs no account; signed in, the finished ones are marked. */

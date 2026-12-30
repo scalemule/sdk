@@ -642,3 +642,19 @@ and identity. Messages are plain text, up to 2,000 characters, without mentions.
 The typed clients `sm.health.veterinary`, `sm.insurance.policies` and `sm.insurance.claims` require a signed-in owner and explicit tenant enablement. Each has independent `capabilities()`. Treat a failed check or a disabled mode as unavailable. Keep records private when access is unavailable. Never copy them to a public collection, a generic media upload, logs or analytics.
 
 Call `privateCommandId()` once per mutation and store the operation ID securely before submission. Reuse that same ID only for the identical operation after a network failure. Check `lookup(operationId)` for an uncertain result. Reload before resolving a revision conflict. Vaccination summaries support named recipients only. The clients do not send claims to insurance carriers.
+
+### Daily engagement
+
+Call `sm.engagement.dailyPick(locale)` to read the current pick. Resolve a non-null listing ID against the public catalog before showing it. The independent server entry point takes an app-scoped transport that unwraps the ScaleMule response and throws on errors.
+
+```ts
+import { dailyAppPick, dailyRewards, confirmedDays, rewardLevel } from '@scalemule/sdk/engagement/server';
+
+const pick = await dailyAppPick(path => appServer.get(path), locale);
+const rewards = dailyRewards((path, body) => appServer.post(path, body));
+const state = await rewards.submit({ action: 'wallet', user: authenticatedMemberId });
+const days = confirmedDays(state);
+const progress = days === null ? null : rewardLevel(days, [3, 7]);
+```
+
+The transport uses paths relative to `/v1/`. Keep it and all win proofs on your backend. Derive the member from a valid session. Submit only verified game outcomes and retry with the same proof, guest flag and UTC timestamp. Confirm the current price before redemption. Treat missing progress as unknown. Neither spendable balance nor a store tap identifies a confirmed day. Use `appStoreLink` with an allowlisted shared campaign only after consent.

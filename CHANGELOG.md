@@ -1,6 +1,8 @@
 # Changelog
 
-## 0.0.95 - 2026-12-29
+## 0.0.95 - 2026-12-30
+
+- Added `sm.engagement.dailyPick(locale)` and a small server entry point for daily picks, reward receipts, confirmed play days, level progress and opt-in Apple campaign links.
 
 - Publisher servers can use `sm.ads.checkHouse`, `planHouse` and `houseClick` for one unpaid site placement. The check requires a server that supports exact site selection. Treat missing readiness as unknown. Paid delivery, offer enrollment and reward issuance are outside this API.
 

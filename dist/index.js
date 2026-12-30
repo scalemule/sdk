@@ -8034,6 +8034,10 @@ var EngagementService = class extends ServiceModule {
   async switches(options) {
     return unwrap(await this._get("/switches", options), "switches");
   }
+  /** A listing reference, never a client-supplied redirect. */
+  async dailyPick(locale = "und", options) {
+    return this._get(this.withQuery("/picks/daily", { locale }), options);
+  }
   /** The week's picks. Needs no account; signed in, the finished ones are marked. */
   async picks(options) {
     return unwrap(await this._get("/picks/current", options), "picks");

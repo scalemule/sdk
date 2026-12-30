@@ -15,6 +15,11 @@
       "types": "./dist/flags/server.d.ts",
       "import": "./dist/flags/server.mjs",
       "require": "./dist/flags/server.js"
+    },
+    "./engagement/server": {
+      "types": "./dist/engagement/server.d.ts",
+      "import": "./dist/engagement/server.mjs",
+      "require": "./dist/engagement/server.js"
     }
   },
   "files": [

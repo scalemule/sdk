@@ -1,7 +1,7 @@
 import { defineConfig } from "tsup";
 
 export default defineConfig({
-  entry: ["src/index.ts", "src/flags/server.ts"],
+  entry: ["src/index.ts", "src/flags/server.ts", "src/engagement/server.ts"],
   format: ["cjs", "esm"],
   dts: true,
   clean: true,
