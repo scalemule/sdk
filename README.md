@@ -658,3 +658,25 @@ const progress = days === null ? null : rewardLevel(days, [3, 7]);
 ```
 
 The transport uses paths relative to `/v1/`. Keep it and all win proofs on your backend. Derive the member from a valid session. Submit only verified game outcomes and retry with the same proof, guest flag and UTC timestamp. Confirm the current price before redemption. Treat missing progress as unknown. Neither spendable balance nor a store tap identifies a confirmed day. Use `appStoreLink` with an allowlisted shared campaign only after consent.
+
+### Private Ads and supplier review
+
+Use `sm.ads.offerProposals(query, options)` with a member session and optional team. A historical read takes `{ id, revision, team }`. Use the same operation key only for an identical retry of `sm.ads.saveOfferProposal(change, team, options)`. Refresh on conflicts and keep the original receipt.
+
+- `checkOfferProposal(scenario, team, options)` can include estimated screening effort and a hypothetical outcome. Hide screening controls unless the proposals response has `data.capabilities.screening === true`.
+- `checkOfferMediation(scenario, team, options)` compares a private publisher proposal against hypothetical demand. Require `data.capabilities.mediation === true` for its controls. The SDK reads the selected proposal before either additional diagnostic and refuses unsupported options without posting.
+- `checkOfferInventory(review, team, options)` compares current and previous supplier exports against saved revisions. Submit only authorized snapshots. Preserve old receipts on withdrawals and keep held or missing rows under review. Treat an unavailable inventory endpoint as unsupported.
+
+No report activates delivery, proves eligibility, authorizes payment or grants a reward. These methods need corresponding Ads service support. An SDK update does not release those capabilities.
+
+### Merchant basket preview
+
+Use a backend transport with the application's secret key, no user or agent session, paths relative to `/v1/` and an unwrapped data response. Do not include customer identity, free text, payment details or credentials in a snapshot.
+
+```ts
+import { checkMerchantBasket } from '@scalemule/sdk/deals/server';
+
+const preview = await checkMerchantBasket((path, body) => appServer.post(path, body), snapshot);
+```
+
+Provide the offer and click IDs from the original Deals redirect. Include the full line and refund history for each retry or correction. Keep exceptions and return holds under review. The server cannot award credit or verify a purchase from the submitted amounts.

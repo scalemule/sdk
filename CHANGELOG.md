@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.100 - 2026-12-31
+
+- Added optional screening, private mediation and supplier snapshot checks to Ads. Screening and mediation require explicit service capabilities.
+- Added the server-only `checkMerchantBasket` helper for checking Deals attribution and refund previews. No delivery or credit is authorized.
+
 ## 0.0.99 - 2026-12-31
 
 - Added server-side `rewardSupport` for private daily reward status, receipt reviews and appeals through an authenticated member transport.

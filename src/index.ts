@@ -374,6 +374,7 @@ export * from './services/community-maps';
 export * from './services/local-intelligence';
 export type { Listing } from './services/listings';
 export * from './services/ads';
+export type * from './services/supply';
 export * from './services/engagement';
 export { PollsService, pollSharePercent, pollVoterKey } from './services/polls';
 export type {
