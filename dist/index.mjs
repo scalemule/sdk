@@ -1869,7 +1869,7 @@ function asString(parent, key) {
   return typeof value === "string" ? value : void 0;
 }
 
-// ../../measurement-1230/sdk/node_modules/@scalemule/ui/dist/phone/index.mjs
+// node_modules/@scalemule/ui/dist/phone/index.mjs
 var PHONE_COUNTRIES = [
   { code: "US", name: "United States", dialCode: "+1" },
   { code: "CA", name: "Canada", dialCode: "+1" },

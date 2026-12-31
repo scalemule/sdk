@@ -3822,7 +3822,7 @@ declare class BillingService extends ServiceModule {
 interface CounterCell {
     day: string;
     listing?: string | null;
-    channel: 'untagged' | 'unknown' | 'owned' | 'search' | 'community' | 'partner' | 'referral' | 'qr' | 'paid';
+    channel: 'untagged' | 'unknown' | 'owned' | 'search' | 'community' | 'partner' | 'referral' | 'qr' | 'paid' | 'google_ads' | 'facebook_ads';
     outcome: 'landing' | 'missing' | 'unavailable' | 'throttled' | 'prefetch' | 'automated' | 'store_approved' | 'store_failed';
     count: number;
 }
