@@ -6353,6 +6353,138 @@ interface IntelligenceCache {
 }
 declare function applyIntelligenceChanges(current: IntelligenceCache, changes: IntelligenceChangePage, now?: number): IntelligenceCache;
 
+/** Private reports only. No provider identity or customer records are required. */
+
+interface OfferCapabilities {
+    screening?: boolean;
+    mediation?: boolean;
+}
+interface OfferScreening {
+    event: 'survey' | 'trial' | 'level_complete' | 'purchase' | 'in_app_purchase';
+    outcome: 'in_progress' | 'screened_out' | 'submitted' | 'declined';
+    expected_minutes: number;
+    remaining_minutes: number;
+    review_hours: number;
+}
+interface OfferScreeningReport extends Omit<OfferScreening, 'outcome'> {
+    eligibility: string;
+    status: 'in_progress' | 'disqualified' | 'review_denial' | 'review_eligibility' | 'review_missing_credit' | 'awaiting_result';
+    terms: OfferGoal;
+    credit_authorized: false;
+}
+type Format = 'banner' | 'medium_rectangle' | 'native_card' | 'interstitial' | 'app_open';
+type Stage = 'auction' | 'waterfall';
+type MediationSource = {
+    timeout_ms: number;
+    elapsed_ms: number;
+} & ({
+    result: 'failed' | 'no_fill';
+    bid?: never;
+} | {
+    result: 'bid';
+    bid: {
+        format: Format;
+        rewarded: boolean;
+        currency: string;
+        unit: 'cpm' | 'impression' | 'cpc' | 'cpa';
+        micros: number;
+    };
+});
+interface MediationScenario extends OfferRevision {
+    basis: 'cpm' | 'cpa';
+    floor_micros: number;
+    budget_ms: number;
+    placement: {
+        format: Format;
+        slot: 'inline' | 'natural_break' | 'resume';
+        enabled: boolean;
+        foreground: boolean;
+        consent: boolean;
+        rewarded: boolean;
+        accessible: boolean;
+        close_available: boolean;
+        limit: number;
+        shown: number;
+        cooldown_seconds: number;
+        since_last_seconds?: number;
+    };
+    auction: MediationSource[];
+    waterfall: MediationSource[];
+}
+interface MediationReport extends OfferRevision {
+    billable: false;
+    status: 'candidate' | 'no_fill';
+    reason: 'unavailable' | 'consent' | 'voluntary_only' | 'accessibility' | 'slot' | 'close_required' | 'frequency' | null;
+    candidate: {
+        stage: Stage;
+        index: number;
+        price_micros: number;
+    } | null;
+    checks: Array<{
+        stage: Stage;
+        index: number;
+        elapsed_ms: number;
+        status: 'comparable' | 'timeout' | 'failed' | 'no_fill' | 'invalid' | 'format' | 'currency' | 'unit' | 'floor';
+    }>;
+    floor_micros: number;
+    elapsed_ms: number;
+}
+interface OfferListing {
+    key: string;
+    region: string;
+    proposal_id: string;
+    revision: number;
+    expires_at: string;
+    stock: number;
+    currency: string;
+    payout_cents: number;
+    benefit: {
+        code: string;
+        quantity: number;
+    };
+}
+interface SupplierSnapshot {
+    sequence: number;
+    observed_at: string;
+    complete: boolean;
+    offers: OfferListing[];
+}
+interface InventoryReview {
+    providers: Array<{
+        provider: string;
+    } & ({
+        current: SupplierSnapshot;
+        previous?: SupplierSnapshot;
+    } | {
+        current?: never;
+        previous: SupplierSnapshot;
+    })>;
+}
+type SnapshotStatus = 'review_only' | 'missing_snapshot' | 'partial_snapshot' | 'future_snapshot' | 'stale_snapshot' | 'older_snapshot' | 'changed_replay';
+interface InventoryReport {
+    as_of: string;
+    providers: Array<{
+        provider: string;
+        status: SnapshotStatus;
+    }>;
+    listings: Array<{
+        provider: string;
+        listing: OfferListing;
+        app: string;
+        platform: 'Web' | 'iOS' | 'Android';
+        events: OfferEvent[];
+        status: SnapshotStatus | 'inactive_revision' | 'expired' | 'out_of_stock' | 'unsupported_currency' | 'price_mismatch' | 'conflicting_overlap' | 'duplicate';
+    }>;
+    retained: Array<{
+        provider: string;
+        listing: OfferListing;
+        status: 'snapshot_held' | 'withdrawn' | 'replaced' | 'same_terms';
+    }>;
+    delivery: false;
+    credit_authorized: false;
+    billable: false;
+}
+
 /** Configuration belongs on the publisher server. Never populate it from a URL. */
 interface HousePlacement {
     propertyId: string;
@@ -6480,6 +6612,7 @@ interface OfferProposal extends OfferRevision {
     retired: number | null;
 }
 interface OfferProposalPage {
+    capabilities?: OfferCapabilities;
     items: OfferProposal[];
     more: boolean;
 }
@@ -6509,6 +6642,7 @@ type OfferQuery = {
     before?: never;
 });
 interface OfferScenario extends OfferRevision {
+    screening?: OfferScreening;
     elapsed_hours: number;
     events: Array<{
         event: OfferEvent;
@@ -6518,6 +6652,7 @@ interface OfferScenario extends OfferRevision {
     used_total_cents?: number;
 }
 interface OfferDiagnostic extends OfferRevision {
+    screening?: OfferScreeningReport;
     billable: false;
     steps: Array<{
         event: OfferEvent;
@@ -6552,6 +6687,11 @@ declare class AdsService extends ServiceModule {
     }>>;
     /** Read-only diagnostics for a current private proposal. Events and budget use are hypothetical. */
     checkOfferProposal(scenario: OfferScenario, team?: string, options?: RequestOptions): Promise<ApiResponse<OfferDiagnostic>>;
+    /** Compare hypothetical publisher bids without delivery, registration or consent changes. */
+    checkOfferMediation(scenario: MediationScenario, team?: string, options?: RequestOptions): Promise<ApiResponse<MediationReport>>;
+    /** Review authorized supplier snapshots without importing a feed or changing accepted terms. */
+    checkOfferInventory(input: InventoryReview, team?: string, options?: RequestOptions): Promise<ApiResponse<InventoryReport>>;
+    private checkCapability;
 }
 
 /**
@@ -9825,4 +9965,4 @@ declare class ScaleMule {
     getClient(): ScaleMuleClient;
 }
 
-export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AdsService, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AlertObservation, type AlertReceipt, AlertsService, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentChange, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CareCalendar, type CareChannel, type CareCommand, type CareDetails, type CareOffer, CarePayoutService, type CarePayoutStatus, type CareProfile, type CareRate, type CareReport, type CareService, type CareSlot, type CareThread, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type CommandResult, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreateLeaderboardInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, DailyAppPick, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryPolicy, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, ENGAGEMENT_MAX_ENTITIES, ENGAGEMENT_MAX_SEEN, type EngagementAnswer, type EngagementCollection, type EngagementFailure, type EngagementPick, type EngagementPicks, type EngagementQuestion, type EngagementQuiz, type EngagementSaveResult, type EngagementSavedItem, EngagementService, type EngagementStamp, type EngagementStep, type EngagementStreak, type EngagementSummary, type EngagementSwitches, type EngagementWeekState, type EntryVersion, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, type HouseDelivery, type HousePlacement, type HousePlan, type HouseReadiness, IdentityService, type IdentityType, type IncomingRequestLike, type IntegrationMessage, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEADERBOARD_DISPLAY_NAME_LENGTH, LEADERBOARD_NOT_SIGNED_IN, LEADERBOARD_TEAM_CHANGE_TOO_SOON, LEADERBOARD_TEAM_LENGTH, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, type LeaderboardFailure, type LeaderboardKeepRule, type LeaderboardPeriodKind, type LeaderboardPlayer, type LeaderboardRankings, type LeaderboardScoreResult, type LeaderboardScoreType, LeaderboardService, type LeaderboardStanding, type LeaderboardTeamEntry, type LeaderboardTeamStandings, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, type OfferChange, type OfferDiagnostic, type OfferEvent, type OfferGoal, type OfferProposal, type OfferProposalPage, type OfferQuery, type OfferRevision, type OfferScenario, type OfferTerms, OrchestratorService, PHOTO_BREAKPOINTS, type PageVersion, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type PrivateDomain, type PrivateEntry, PrivateRecordsService, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type ProviderAction, type ProviderCard, type ProviderDirectory, ProviderDirectoryService, type ProviderDraft, type ProviderFilters, type ProviderReview, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RecordCapabilities, type RecordPage, type RecordScope, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdateLeaderboardInput, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, engagementFailure, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, isEngagementReference, leaderboardFailure, leaderboardPeriodKey, localHouseRequest, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, privateCommandId, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };
+export { type AcceptQuoteInput, type AccountBalance, type AccountSwitcherPrivacy, AccountsService, type ActiveUsers, type ActivityItem, AdsService, AgentAuthService, AgentModelsService, type AgentProfile, AgentProjectsService, type AgentResponse, type AgentSecurityPolicy, AgentSessionsService, type AgentSigningKey, type AgentToken, type AgentToolEntitlement, AgentToolsService, type Workspace as AgentWorkspace, AgentsService, type AggregateOptions, type AggregateResult, AiService, type AiServiceOptions, type AlertObservation, type AlertReceipt, AlertsService, type AnalyticsEvent, AnalyticsService, type ApiError, type ApiKey, type ApiResponse, type Appeal, type Application, type AppointmentChange, type AppointmentDepositValue, type Attachment, type Attendee, type AudioRegisterResult, AudioService, type AudioUploadViaStorageResult, type AuditLog, type AuthRegisterAgentRequest, type AuthRegisterAgentResponse, AuthService, type AuthSession, type AuthUser, type BackupCodes, BillingService, type BookingCompletionResult, BookingsService, type CacheEntry, CacheService, type CalendarEvent, type CallParticipant, type CallSession, type CareCalendar, type CareChannel, type CareCommand, type CareDetails, type CareOffer, CarePayoutService, type CarePayoutStatus, type CareProfile, type CareRate, type CareReport, type CareService, type CareSlot, type CareThread, type CatalogEntry, CatalogService, type ChatMessage, type ChatReaction, ChatService, type ClaimResult, type Client, type ClientContext, type Collection, type CommandResult, type Comment, CommunicationService, type CommunityMapArea, type CommunityMapCanonicalArea, type CommunityMapCollection, type CommunityMapCollectionConfig, type CommunityMapComment, type CommunityMapCommentInput, type CommunityMapCommentPage, type CommunityMapConsent, type CommunityMapDevicePosition, type CommunityMapDevicePositionMethod, type CommunityMapEditorialCollection, type CommunityMapEditorialComment, type CommunityMapEditorialFeature, type CommunityMapEditorialMedia, type CommunityMapFeature, type CommunityMapFeatureDraft, type CommunityMapFeatureQuery, type CommunityMapFeatureStatus, type CommunityMapGeometry, type CommunityMapMedia, type CommunityMapMediaReceipt, type CommunityMapOwnSubmission, type CommunityMapOwnSubmissionPage, type CommunityMapPage, type CommunityMapPhotoCapture, type CommunityMapPosition, type CommunityMapPrecision, type CommunityMapPrivateReport, type CommunityMapPrivateSubmission, type CommunityMapProposal, type CommunityMapPublicContent, type CommunityMapQueueQuery, type CommunityMapReactionDefinition, type CommunityMapReceipt, type CommunityMapReportInput, type CommunityMapReportReason, type CommunityMapRevision, type CommunityMapSource, type CommunityMapSubmissionInput, type CommunityMapSubmissionPolicy, type CommunityMapSubmissionStatus, type CommunityMapSubmissionUpdate, type CommunityMapView, type CommunityMapVote, CommunityMapsEditorialService, CommunityMapsGeographyService, CommunityMapsService, type CommunityValueOutcome, type CompletedPart, ComplianceService, type CompressionConfig, ConferenceService, type ConferenceSettings, type ConnectedAccount, type ConnectedAccountSubscription, type ConnectedSetupIntentResponse, type ConnectedSubscriptionListParams, type ConnectionStatus, type ContentFlag, type ContentPolicy, type Conversation, type CostReportDay, type CreateProjectInput as CreateCreatorProjectInput, type CreateFlagRequest, type CreateLeadInput, type CreateLeaderboardInput, type CreatePollInput, type CreateQuoteInput, type CreateRuleRequest, type CreateSegmentRequest, type CreateSessionResponse, type CreateVariantRequest, type GenerationJob as CreatorJob, CreatorMakerService, type GenerationOutput as CreatorOutput, type CreatorProject, type CreatorUsage, type Credential, type CredentialScope, type Customer, type CustomerStats, DailyAppPick, type DataAccessPolicy, type DataExport, DataService, type DataSource, type DeadLetterJob, type DecisionBatchItem, type DecisionBatchResult, type DecisionEvaluateOptions, type DecisionOutcome, type DecisionProposedAction, type DecisionReceipt, type DecisionResult, type DecisionTraceLevel, type DecisionVersions, DecisionsService, type DeviceInfo, type DirectoryPolicy, type DirectoryUser, type DirectoryUserDetail, type DirectoryUsersListResponse, type Document, ENGAGEMENT_MAX_ENTITIES, ENGAGEMENT_MAX_SEEN, type EngagementAnswer, type EngagementCollection, type EngagementFailure, type EngagementPick, type EngagementPicks, type EngagementQuestion, type EngagementQuiz, type EngagementSaveResult, type EngagementSavedItem, EngagementService, type EngagementStamp, type EngagementStep, type EngagementStreak, type EngagementSummary, type EngagementSwitches, type EngagementWeekState, type EntryVersion, type ErrorCode, ErrorCodes, type EventAggregation, EventsService, ExperimentAssignment, type FileInfo, type FileStatus, type FlagAuditEntry, type FlagCheck, type FlagCondition, FlagContentService, type FlagDefinition, type FlagDetail, type FlagEnvironment, type FlagEvaluation, type FlagSegment, type FlagVariant, FlagsService, type FollowStatus, type FunctionExecution, type FunctionMetrics, FunctionsService, type Funnel, type FunnelConversion, type GdprRequest, type GenerateInput, type GrantInfo, type GraphEdge, type GraphNode, GraphService, type HouseDelivery, type HousePlacement, type HousePlan, type HouseReadiness, IdentityService, type IdentityType, type IncomingRequestLike, type IntegrationMessage, type IntelligenceAction, type IntelligenceCache, type IntelligenceChangePage, type IntelligenceClaim, type IntelligenceEvent, type IntelligenceKind, type IntelligenceRecordPage, type IntelligenceRelease, type IntelligenceReleaseReceipt, type IntelligenceSection, type IntelligenceSource, type IntelligenceStatus, type IntelligenceVerification, type InventoryReport, type InventoryReview, type Invoice, type JobExecution, type JobStats, type JoinCallResponse, type KnownAccount, type KnownAccountDisplay, LEADERBOARD_DISPLAY_NAME_LENGTH, LEADERBOARD_NOT_SIGNED_IN, LEADERBOARD_TEAM_CHANGE_TOO_SOON, LEADERBOARD_TEAM_LENGTH, LEGACY_ANONYMOUS_ID_KEYS, type Lead, type Leaderboard, type LeaderboardEntry, type LeaderboardFailure, type LeaderboardKeepRule, type LeaderboardPeriodKind, type LeaderboardPlayer, type LeaderboardRankings, type LeaderboardScoreResult, type LeaderboardScoreType, LeaderboardService, type LeaderboardStanding, type LeaderboardTeamEntry, type LeaderboardTeamStandings, LeadsService, type Like, type ListNotificationsParams, type Listing, ListingsService, type LocalBriefing, type LocalIntelligencePreferences, type LocalIntelligenceRecord, LocalIntelligenceService, type LogEntry, type LogInput, type LogQueryParams, type LogQueryResponse, type LogRecord, LoggerService, type LoginActivitySummary, type LoginDeviceInfo, type LoginHistoryEntry, type LoginRiskInfo, MEDIA_PRESETS, type MediaAsset, type MediaCaptureSession, type MediaKind, type MediaManifest, type MediaManifestOptions, type MediaPolicy, type MediaPreset, type MediaPresetSpec, MediaService, type MediaUploadEvent, type MediaUploadOptions, type MediaUploadPhase, type MediaUploadResult, type MediationReport, type MediationScenario, type MediationSource, type MessageCallback, type MessagePin, type MessageStatus, type MetricDataPoint, type MfaStatus, type Model, type ModelEntitlement, type ModelPricing, type ModelProvider, type UsageSummary as ModelUsageSummary, type MultipartCompleteResponse, type MultipartConfig, type MultipartPartUrl, type MultipartPartUrlsResponse, type MultipartStartResponse, type NetworkClass, type NewsletterCadence, type NewsletterConfirmResult, type NewsletterList, type NewsletterPreferenceChange, type NewsletterSubscribeInput, type NewsletterSubscribeResult, type NewsletterSubscription, NewslettersService, type Notification, type NotificationListResponse, NotificationsService, type OAuthProvider, type OAuthUrl, type OfferCapabilities, type OfferChange, type OfferDiagnostic, type OfferEvent, type OfferGoal, type OfferListing, type OfferProposal, type OfferProposalPage, type OfferQuery, type OfferRevision, type OfferScenario, type OfferScreening, type OfferScreeningReport, type OfferTerms, OrchestratorService, PHOTO_BREAKPOINTS, type PageVersion, type PaginatedResponse, type PaginationMetadata, type PaginationParams, type PartResult, type PartUrl, type Participant, type Payment, type PaymentListParams, type PaymentMethod, type PaymentStatusResponse, type Payout, type PayoutSchedule, type PermissionCheck, type PermissionMatrix, PermissionsService, type PhotoInfo, PhotoService, type PinnedMessagesResponse, type Pipeline, type PipelineVersion, type Policy, type Poll, type PollBallot, type PollChoice, type PollChoiceInput, type PollListOptions, type PollMedia, type PollMediaKind, type PollStatus, PollsService, type PresenceCallback, type PresenceEvent, type PresignedUploadResponse, type Price, type PrivateDomain, type PrivateEntry, PrivateRecordsService, type Product, type Project, type ProjectDocument, type ProjectGrant, type ProjectMember, type ProviderAction, type ProviderCard, type ProviderDirectory, ProviderDirectoryService, type ProviderDraft, type ProviderFilters, type ProviderReview, type PushApiFetcher, type PushPreferences, type PushSettings, type PushSubscriptionInfo, type PushToken, type PushTokenAssociationResult, type PushTopic, type QueryFilter, type QueryOptions, type QuerySort, type QueueJob, QueueService, type Quote, type QuoteDeposit, type QuoteState, type ReadStatus, RealtimeService, type ReceiptVerification, type RecordCapabilities, type RecordPage, type RecordScope, type RedeemResult, type ReferralAnalytics, type ReferralCampaign, type ReferralProfile, type ReferralStats, ReferralsService, type Refund, type RegisterAgentRequest, type RegisterAgentResponse, type RegisterPushTokenData, type RequestOptions, type ResolvedReferral, type ResumeSession, type Role, type RuntimeTemplate, type RuntimeTemplateVersion, type S3MultipartOptions, type S3MultipartResult, type S3SingleUploadOptions, type S3SingleUploadResult, type S3UploadProgress, STORAGE_KEYS, ScaleMule, ScaleMuleClient, type ScaleMuleConfig, ScaleMulePathError, type SchedulerJob, SchedulerService, type SearchResult, SearchService, type SearchUsersParams, type SecurityLayers, type ServerlessFunction, type ServiceHealth, ServiceModule, type Session, type SessionArtifact, type SessionInfo, type SessionLog, type SessionPoolEntry, type Severity, type ShareLink, type ShortestPathResult, type SignedUrlResponse, type SocialContentProjection, type SocialContentProjectionInput, type SocialDiscoveryCreatorInput, type SocialPolicyAction, type SocialPolicyBatchDecisionItem, type SocialPolicyBatchDecisionRequest, type SocialPolicyBatchDecisionResponse, type SocialPolicyBatchDecisionTarget, type SocialPolicyBlockRequest, type SocialPolicyContactRequest, type SocialPolicyContactRequestListItem, type SocialPolicyContactRequestQuery, type SocialPolicyContactRequestRequest, type SocialPolicyContext, type SocialPolicyDecision, type SocialPolicyDecisionLimits, type SocialPolicyDecisionRequest, type SocialPolicyDecisionResponse, type SocialPolicyIdentity, type SocialPolicyIdentityType, type SocialPolicyMuteRequest, type SocialPolicyPolicyPack, type SocialPolicyRelationship, type SocialPolicyRelationshipQuery, type SocialPolicyRelationshipRequest, type SocialPolicyReportRequest, SocialPolicyService, type SocialPolicySettings, type SocialPolicyUnblockRequest, type SocialPolicyUpdateSettingsRequest, type SocialPost, SocialService, type SocialUser, type SsoConfig, type StatusCallback, type StorageAdapter, StorageService, type StorageSettings, type StrategyResult, type StylePreset, type SubmitResult, type Subscription, type SupplierSnapshot, type TargetingRule, type Task, type TaskAttempt, type TaskTransition, type Team, type TeamInvitation, type TeamMember, TeamsService, type TelemetryPayload, type Tool, type ToolCapability, type ToolIntegration, type TopEvent, type TotpSetup, type Transaction, type TransactionListParams, type TransactionSummary, type TransactionSummaryParams, type Transfer, type TransformOptions, type TransformResult, type TraversalResult, type TtsAccessMode, type TtsAudioInfo, type TtsJobStatus, type TtsListVoicesParams, TtsService, type TtsSpeechMetadata, type TtsSpeechProfile, type TtsSynthesizeParams, type TtsSynthesizeQueuedResult, type TtsSynthesizeReadyResult, type TtsSynthesizeResult, type TtsVoice, type TtsVoicesResponse, type UnreadCountResponse, type UpdateFlagRequest, type UpdateLeaderboardInput, type UpdatePollInput, type UpdateRuleRequest, type UpdateSegmentRequest, type UpdateVariantRequest, type UploadCompleteResponse, type UploadEngineConfig, type UploadFailureReport, type UploadFailureReportResponse, type UploadOptions, type UploadPlan, UploadResumeStore, type UploadStrategy, UploadTelemetry, type UploadTelemetryConfig, type UploadTelemetryEvent, type UpsertEnvironmentRequest, type UsageRecord, type UsageSummary$1 as UsageSummary, type UserRank, type VideoInfo, VideoService, type VideoUploadOptions, type VoteState, WEB_PUSH_SERVICE_WORKER, WebPushManager, type WebPushManagerOptions, type WebPushSubscriptionData, type Webhook, WebhooksService, type WebrtcStats, type Workflow, type WorkflowExecution, type Workspace$1 as Workspace, type WorkspaceInvitation, type WorkspaceMember, WorkspacesService, applyIntelligenceChanges, buildClientContextHeaders, calculateTotalParts, canPerform, createUploadPlan, ScaleMule as default, detectNetworkClass, devicePositionPayload, engagementFailure, ensureAnonymousId, extractClientContext, findUnsafePathReason, generateAnonymousId, generateUploadSessionId, getMeasuredBandwidthMbps, getPartRange, hasMinRoleLevel, isEngagementReference, leaderboardFailure, leaderboardPeriodKey, localHouseRequest, pathSegment, pollSharePercent, pollVoterKey, prepareCommunityMapAttachment, privateCommandId, readAnonymousId, resolveStrategy, startMediaCapture, uploadMultipartToS3, uploadSingleToS3, validateIP };

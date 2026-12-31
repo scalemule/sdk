@@ -1,3 +1,12 @@
+import type {
+  InventoryReport,
+  InventoryReview,
+  MediationReport,
+  MediationScenario,
+  OfferCapabilities,
+  OfferScreening,
+  OfferScreeningReport
+} from './supply';
 import { ServiceModule } from '../service';
 import type { ApiResponse, RequestOptions } from '../types';
 
@@ -117,6 +126,7 @@ export interface OfferProposal extends OfferRevision {
 }
 
 export interface OfferProposalPage {
+  capabilities?: OfferCapabilities;
   items: OfferProposal[];
   more: boolean;
 }
@@ -131,6 +141,7 @@ export type OfferQuery = { team?: string } & (
 );
 
 export interface OfferScenario extends OfferRevision {
+  screening?: OfferScreening;
   elapsed_hours: number;
   events: Array<{ event: OfferEvent; at_hour: number }>;
   used_daily_cents?: number;
@@ -138,6 +149,7 @@ export interface OfferScenario extends OfferRevision {
 }
 
 export interface OfferDiagnostic extends OfferRevision {
+  screening?: OfferScreeningReport;
   billable: false;
   steps: Array<{
     event: OfferEvent;
@@ -152,14 +164,14 @@ export interface OfferDiagnostic extends OfferRevision {
   exposure_cents: number;
 }
 
-function offerPath(query: OfferQuery, check = false) {
+function offerPath(query: OfferQuery, path = '/offer-proposals') {
   const params = new URLSearchParams();
   for (const key of ['team', 'before', 'id', 'revision'] as const) {
     const value = query[key];
     if (value !== undefined) params.set(key, String(value));
   }
   const suffix = params.toString();
-  return '/self-serve/offer-proposals' + (check ? '/check' : '') + (suffix ? '?' + suffix : '');
+  return '/self-serve' + path + (suffix ? '?' + suffix : '');
 }
 
 /** Publisher server calls. A plan is neither an impression nor a reward. */
@@ -201,7 +213,43 @@ export class AdsService extends ServiceModule {
   }
 
   /** Read-only diagnostics for a current private proposal. Events and budget use are hypothetical. */
-  checkOfferProposal(scenario: OfferScenario, team?: string, options?: RequestOptions) {
-    return this.post<OfferDiagnostic>(offerPath({ team }, true), scenario, options);
+  async checkOfferProposal(
+    scenario: OfferScenario,
+    team?: string,
+    options?: RequestOptions
+  ): Promise<ApiResponse<OfferDiagnostic>> {
+    if (scenario.screening !== undefined) {
+      const issue = await this.checkCapability('screening', scenario.id, team, options);
+      if (issue) return { data: null, error: issue };
+    }
+    return this.post<OfferDiagnostic>(offerPath({ team }, '/offer-proposals/check'), scenario, options);
+  }
+
+  /** Compare hypothetical publisher bids without delivery, registration or consent changes. */
+  async checkOfferMediation(
+    scenario: MediationScenario,
+    team?: string,
+    options?: RequestOptions
+  ): Promise<ApiResponse<MediationReport>> {
+    const issue = await this.checkCapability('mediation', scenario.id, team, options);
+    if (issue) return { data: null, error: issue };
+    return this.post<MediationReport>(offerPath({ team }, '/offer-proposals/mediation'), scenario, options);
+  }
+
+  /** Review authorized supplier snapshots without importing a feed or changing accepted terms. */
+  checkOfferInventory(input: InventoryReview, team?: string, options?: RequestOptions) {
+    return this.post<InventoryReport>(offerPath({ team }, '/inventory/check'), input, options);
+  }
+
+  private async checkCapability(feature: keyof OfferCapabilities, id: string, team?: string, options?: RequestOptions) {
+    const result = await this.offerProposals({ team, id }, options);
+    if (result.error) return result.error;
+    if (result.data?.capabilities?.[feature] !== true)
+      return {
+        code: 'unsupported_diagnostic',
+        message: 'This Ads deployment does not support this diagnostic.',
+        status: 501
+      };
+    return null;
   }
 }

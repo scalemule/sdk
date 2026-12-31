@@ -2029,7 +2029,7 @@ function asString(parent, key) {
   return typeof value === "string" ? value : void 0;
 }
 
-// node_modules/@scalemule/ui/dist/phone/index.mjs
+// ../sdk/node_modules/@scalemule/ui/dist/phone/index.mjs
 var PHONE_COUNTRIES = [
   { code: "US", name: "United States", dialCode: "+1" },
   { code: "CA", name: "Canada", dialCode: "+1" },
@@ -8031,14 +8031,14 @@ function localHouseRequest(site) {
     reader: { tier: "cookieless" }
   };
 }
-function offerPath(query, check = false) {
+function offerPath(query, path = "/offer-proposals") {
   const params = new URLSearchParams();
   for (const key of ["team", "before", "id", "revision"]) {
     const value = query[key];
     if (value !== void 0) params.set(key, String(value));
   }
   const suffix = params.toString();
-  return "/self-serve/offer-proposals" + (check ? "/check" : "") + (suffix ? "?" + suffix : "");
+  return "/self-serve" + path + (suffix ? "?" + suffix : "");
 }
 var AdsService = class extends ServiceModule {
   constructor() {
@@ -8075,8 +8075,33 @@ var AdsService = class extends ServiceModule {
     return this.post(offerPath({ team }), change, options);
   }
   /** Read-only diagnostics for a current private proposal. Events and budget use are hypothetical. */
-  checkOfferProposal(scenario, team, options) {
-    return this.post(offerPath({ team }, true), scenario, options);
+  async checkOfferProposal(scenario, team, options) {
+    if (scenario.screening !== void 0) {
+      const issue = await this.checkCapability("screening", scenario.id, team, options);
+      if (issue) return { data: null, error: issue };
+    }
+    return this.post(offerPath({ team }, "/offer-proposals/check"), scenario, options);
+  }
+  /** Compare hypothetical publisher bids without delivery, registration or consent changes. */
+  async checkOfferMediation(scenario, team, options) {
+    const issue = await this.checkCapability("mediation", scenario.id, team, options);
+    if (issue) return { data: null, error: issue };
+    return this.post(offerPath({ team }, "/offer-proposals/mediation"), scenario, options);
+  }
+  /** Review authorized supplier snapshots without importing a feed or changing accepted terms. */
+  checkOfferInventory(input, team, options) {
+    return this.post(offerPath({ team }, "/inventory/check"), input, options);
+  }
+  async checkCapability(feature, id2, team, options) {
+    const result = await this.offerProposals({ team, id: id2 }, options);
+    if (result.error) return result.error;
+    if (result.data?.capabilities?.[feature] !== true)
+      return {
+        code: "unsupported_diagnostic",
+        message: "This Ads deployment does not support this diagnostic.",
+        status: 501
+      };
+    return null;
   }
 };
 
