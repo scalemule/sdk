@@ -2048,19 +2048,22 @@ describe('AnalyticsService', () => {
     expect(mockFetch.mock.calls[0][0]).toBe('https://api.scalemule.com/v1/analytics/metrics');
   });
 
-  it('does not forward incidental fields in aggregate batches', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({ data: { applied: false, cells: 1 } }));
-    const client = new ScaleMule({ apiKey: 'sk_test', autoAnonymousId: false });
-    const cell = { day: '2026-12-30', channel: 'owned', outcome: 'landing', count: 5 } as const;
-    const extra = { ...cell, session: 'omitted' };
-    const batch = crypto.randomUUID();
-    const result = await client.analytics.trackCounters(batch, [extra]);
-    expect(result.data?.applied).toBe(false);
-    const [url, request] = mockFetch.mock.calls[0];
-    expect(url).toBe('https://api.scalemule.com/v1/analytics/metrics/counters');
-    expect(JSON.parse(request.body)).toEqual({ batch_id: batch, cells: [cell] });
-    expect(new Headers(request.headers).has('x-anonymous-id')).toBe(false);
-  });
+  it.each(['owned', 'paid', 'google_ads', 'facebook_ads'] as const)(
+    'bounds aggregate fields for %s',
+    async (channel) => {
+      mockFetch.mockResolvedValueOnce(jsonResponse({ data: { applied: false, cells: 1 } }));
+      const client = new ScaleMule({ apiKey: 'sk_test', autoAnonymousId: false });
+      const cell = { day: '2026-12-30', channel, outcome: 'landing', count: 5 } as const;
+      const extra = { ...cell, session: 'omitted' };
+      const batch = crypto.randomUUID();
+      const result = await client.analytics.trackCounters(batch, [extra]);
+      expect(result.data?.applied).toBe(false);
+      const [url, request] = mockFetch.mock.calls[0];
+      expect(url).toBe('https://api.scalemule.com/v1/analytics/metrics/counters');
+      expect(JSON.parse(request.body)).toEqual({ batch_id: batch, cells: [cell] });
+      expect(new Headers(request.headers).has('x-anonymous-id')).toBe(false);
+    }
+  );
 
   it('normalizes legacy and current metric inputs and handles unit success', async () => {
     const timestamp = '2026-12-30T00:00:00Z';
