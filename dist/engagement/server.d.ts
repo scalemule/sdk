@@ -62,6 +62,41 @@ type GiftResult = GiftReceipt | {
  * retries. A timeout must be resolved with status, never another purchase. */
 declare function marketplaceGifts(send: (path: string, body: GiftCommand) => Promise<unknown>): (input: GiftCommand) => Promise<GiftResult>;
 
+/** Private daily reward status. The caller supplies an authenticated member
+ * transport. Never accept a member ID, price, proof or result from a browser. */
+type RewardSupportCommand = {
+    action: 'recent';
+    before?: string;
+} | {
+    action: 'report';
+    event: string;
+} | {
+    action: 'appeal';
+    event: string;
+    reference: string;
+};
+interface RewardReview {
+    event: string;
+    kind: 'item' | 'win';
+    units: number;
+    revision: number;
+    occurred_at: string;
+    status: 'pending' | 'recorded' | 'review' | 'delivered' | 'cancelled';
+    retry_at: string | null;
+    reference: string | null;
+    submitted_at: string | null;
+    reviewed_at: string | null;
+    appealed_at: string | null;
+    closed_at: string | null;
+    due_at: string | null;
+}
+interface RewardSupportPage {
+    items: RewardReview[];
+    more: boolean;
+    reply_hours: number;
+}
+declare function rewardSupport(send: (path: string, body: RewardSupportCommand) => Promise<unknown>): (input: RewardSupportCommand) => Promise<RewardSupportPage>;
+
 /**
  * Server-side Engagement integration. Supply an app-scoped transport returning
  * unwrapped data and throwing on failure. Never expose the transport, the
@@ -139,4 +174,4 @@ declare function appStoreLink(appleId: string, attribution?: {
     campaign: string;
 }): string;
 
-export { type DailyCommand, type DailyProgram, type GiftCommand, type GiftCredit, type GiftOffer, type GiftPack, type GiftPermission, type GiftReceipt, type GiftResult, type RewardState, appStoreLink, confirmedDays, dailyAppPick, dailyRewards, marketplaceGifts, rewardLevel };
+export { type DailyCommand, type DailyProgram, type GiftCommand, type GiftCredit, type GiftOffer, type GiftPack, type GiftPermission, type GiftReceipt, type GiftResult, type RewardReview, type RewardState, type RewardSupportCommand, type RewardSupportPage, appStoreLink, confirmedDays, dailyAppPick, dailyRewards, marketplaceGifts, rewardLevel, rewardSupport };

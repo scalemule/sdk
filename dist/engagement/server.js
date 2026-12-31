@@ -25,7 +25,8 @@ __export(server_exports, {
   dailyAppPick: () => dailyAppPick,
   dailyRewards: () => dailyRewards,
   marketplaceGifts: () => marketplaceGifts,
-  rewardLevel: () => rewardLevel
+  rewardLevel: () => rewardLevel,
+  rewardSupport: () => rewardSupport
 });
 module.exports = __toCommonJS(server_exports);
 
@@ -121,6 +122,88 @@ function marketplaceGifts(send) {
         return receipt;
       }
     }
+  };
+}
+
+// src/engagement/reward-support.ts
+function check2(test) {
+  if (!test) throw new TypeError("Invalid reward review");
+}
+function ref2(value) {
+  check2(
+    typeof value === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value)
+  );
+  return value.toLowerCase();
+}
+function timestamp(value) {
+  if (value === null) return null;
+  check2(typeof value === "string" && value.length <= 40 && Number.isFinite(Date.parse(value)));
+  return value;
+}
+function review(item) {
+  const { kind, status, units, revision } = item;
+  const event = ref2(item.event);
+  const reference = item.reference === null ? null : ref2(item.reference);
+  check2(kind === "win" || kind === "item");
+  check2(["pending", "recorded", "review", "delivered", "cancelled"].includes(status));
+  check2(Number.isSafeInteger(units) && units >= 1 && units <= 1e6);
+  check2(Number.isSafeInteger(revision) && revision >= 1);
+  const occurred_at = timestamp(item.occurred_at);
+  check2(occurred_at);
+  const retry_at = timestamp(item.retry_at);
+  const submitted_at = timestamp(item.submitted_at);
+  const reviewed_at = timestamp(item.reviewed_at);
+  const appealed_at = timestamp(item.appealed_at);
+  const closed_at = timestamp(item.closed_at);
+  const due_at = timestamp(item.due_at);
+  check2(Boolean(reference) === Boolean(submitted_at));
+  check2((!reviewed_at || submitted_at) && (!appealed_at || reviewed_at) && (!closed_at || appealed_at));
+  check2(Boolean(due_at) === !!(reference && (!reviewed_at || appealed_at && !closed_at)));
+  return {
+    event,
+    kind,
+    units,
+    revision,
+    occurred_at,
+    status,
+    retry_at,
+    reference,
+    submitted_at,
+    reviewed_at,
+    appealed_at,
+    closed_at,
+    due_at
+  };
+}
+function rewardSupport(send) {
+  return async (input) => {
+    let body;
+    switch (input.action) {
+      case "recent":
+        body = input.before === void 0 ? { action: "recent" } : { action: "recent", before: ref2(input.before) };
+        break;
+      case "report":
+        body = { action: "report", event: ref2(input.event) };
+        break;
+      case "appeal":
+        body = { action: "appeal", event: ref2(input.event), reference: ref2(input.reference) };
+        break;
+      default:
+        throw new TypeError("Invalid reward support action");
+    }
+    const data = await send("engagement/me/reward-support", body);
+    check2(Array.isArray(data?.items) && data.items.length <= 20);
+    const { more, reply_hours } = data;
+    check2(typeof more === "boolean" && (!more || data.items.length === 20));
+    check2(Number.isSafeInteger(reply_hours) && reply_hours >= 0 && reply_hours <= 720);
+    const items = data.items.map(review);
+    check2(new Set(items.map((item) => item.event)).size === items.length);
+    if (body.action !== "recent") {
+      const item = items[0];
+      check2(items.length === 1 && item && item.event === body.event && item.reference);
+      if (body.action === "appeal") check2(item.reference === body.reference && item.appealed_at);
+    }
+    return { items, more, reply_hours };
   };
 }
 
@@ -223,5 +306,6 @@ function appStoreLink(appleId, attribution) {
   dailyAppPick,
   dailyRewards,
   marketplaceGifts,
-  rewardLevel
+  rewardLevel,
+  rewardSupport
 });
