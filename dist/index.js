@@ -8031,6 +8031,15 @@ function localHouseRequest(site) {
     reader: { tier: "cookieless" }
   };
 }
+function offerPath(query, check = false) {
+  const params = new URLSearchParams();
+  for (const key of ["team", "before", "id", "revision"]) {
+    const value = query[key];
+    if (value !== void 0) params.set(key, String(value));
+  }
+  const suffix = params.toString();
+  return "/self-serve/offer-proposals" + (check ? "/check" : "") + (suffix ? "?" + suffix : "");
+}
 var AdsService = class extends ServiceModule {
   constructor() {
     super(...arguments);
@@ -8056,6 +8065,18 @@ var AdsService = class extends ServiceModule {
       { delivery_id: deliveryId, showing_id: showingId, tier: "cookieless" },
       { ...options, skipRetry: true }
     );
+  }
+  /** Current user's drafts, paused history or one saved revision. Supply the end-user session per request. */
+  offerProposals(query = {}, options) {
+    return this._get(offerPath(query), options);
+  }
+  /** Create, edit or pause. Retain the same operation_key on retry and compare the saved receipt. */
+  saveOfferProposal(change, team, options) {
+    return this.post(offerPath({ team }), change, options);
+  }
+  /** Read-only diagnostics for a current private proposal. Events and budget use are hypothetical. */
+  checkOfferProposal(scenario, team, options) {
+    return this.post(offerPath({ team }, true), scenario, options);
   }
 };
 

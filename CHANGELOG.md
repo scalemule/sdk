@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.98 - 2026-12-31
+
+- Added `sm.ads.offerProposals`, `saveOfferProposal` and `checkOfferProposal` for account-scoped draft terms, history and non-billable diagnostics. Keep a stable operation key for each edit. Submitted milestones never qualify as verified evidence.
+
 ## 0.0.95 - 2026-12-30
 
 - Added `sm.engagement.dailyPick(locale)` and a small server entry point for daily picks, reward receipts, confirmed play days, level progress and opt-in Apple campaign links.
