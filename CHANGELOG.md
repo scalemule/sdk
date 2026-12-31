@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.0.99 - 2026-12-31
+
+- Added server-side `rewardSupport` for private daily reward status, receipt reviews and appeals through an authenticated member transport.
+
 ## 0.0.98 - 2026-12-31
 
 - Added `sm.ads.offerProposals`, `saveOfferProposal` and `checkOfferProposal` for account-scoped draft terms, history and non-billable diagnostics. Keep a stable operation key for each edit. Submitted milestones never qualify as verified evidence.

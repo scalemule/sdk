@@ -204,3 +204,5 @@ export function appStoreLink(
 }
 
 export * from './gifts';
+
+export * from './reward-support';
