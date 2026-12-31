@@ -1,3 +1,98 @@
+// src/engagement/gifts.ts
+function permission(v) {
+  const { source, destination, side, accepted, active, expires } = v;
+  check(
+    [source, destination].every(
+      (x) => typeof x === "string" && x.trim() && Array.from(x).length <= 65 && !/\p{C}/u.test(x)
+    )
+  );
+  check(
+    (side === "source" || side === "destination") && typeof accepted === "boolean" && typeof active === "boolean" && (!active || accepted)
+  );
+  check(typeof expires === "string" && Number.isFinite(Date.parse(expires)));
+  return { source, destination, side, accepted, active, expires, permission: ref(v.permission) };
+}
+function credit(v) {
+  const { label, quantity, target_unit, settled_at } = v;
+  check(typeof label === "string" && label.trim() && Array.from(label).length <= 65 && !/\p{C}/u.test(label));
+  check(
+    Number.isSafeInteger(quantity) && quantity > 0 && quantity <= 1e6 && typeof target_unit === "string" && /^[A-Z]{3,20}$/.test(target_unit)
+  );
+  check(typeof settled_at === "string" && Number.isFinite(Date.parse(settled_at)));
+  return { id: ref(v.id), label, quantity, target_unit, settled_at };
+}
+function check(ok) {
+  if (!ok) throw new Error("Invalid marketplace gift");
+}
+function ref(id) {
+  check(typeof id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id));
+  return id.toLowerCase();
+}
+function pack(v) {
+  const { label, source_unit, target_unit, cost, quantity } = v;
+  check(typeof label === "string" && label.trim() && Array.from(label).length <= 80 && !/\p{C}/u.test(label));
+  for (const s of [source_unit, target_unit]) check(typeof s === "string" && /^[A-Z]{3,20}$/.test(s));
+  for (const n of [cost, quantity]) check(Number.isSafeInteger(n) && n > 0 && n <= 1e6);
+  return { label, source_unit, target_unit, cost, quantity };
+}
+function order(v) {
+  const { status, expires } = v;
+  check(["preview", "cancelled", "pending", "review", "delivered", "declined"].includes(status));
+  check(typeof expires === "string" && Number.isFinite(Date.parse(expires)));
+  return { ...pack(v), id: ref(v.id), status, expires };
+}
+function command(v) {
+  const { action } = v;
+  switch (action) {
+    case "catalog":
+    case "history":
+    case "permissions":
+      return { action };
+    case "accept":
+    case "preview":
+    case "revoke":
+      return { action, permission: ref(v.permission) };
+    case "status":
+    case "cancel":
+      return { action, quote: ref(v.quote) };
+    case "confirm":
+      return { action, quote: ref(v.quote), request_key: ref(v.request_key) };
+    default:
+      throw new Error("Unknown gift command");
+  }
+}
+function marketplaceGifts(send) {
+  return async (input) => {
+    const body = command(input);
+    const data = await send("engagement/me/gifts", body);
+    switch (body.action) {
+      case "catalog":
+        check("offers" in data && Array.isArray(data.offers) && data.offers.length <= 8);
+        return { offers: data.offers.map((v) => ({ ...pack(v), permission: ref(v.permission) })) };
+      case "history":
+        check("orders" in data && Array.isArray(data.orders) && data.orders.length <= 30);
+        check(Array.isArray(data.received) && data.received.length <= 30);
+        return { orders: data.orders.map(order), received: data.received.map(credit) };
+      case "permissions":
+        check("permissions" in data && Array.isArray(data.permissions) && data.permissions.length <= 30);
+        return { permissions: data.permissions.map(permission) };
+      case "accept":
+        check("accepted" in data && data.accepted === true);
+        return { accepted: true };
+      case "revoke":
+        check("revoked" in data && data.revoked === true);
+        return { revoked: true };
+      default: {
+        check("id" in data);
+        const receipt = order(data);
+        if ("quote" in body) check(receipt.id === body.quote);
+        if (body.action === "preview") check(receipt.status === "preview");
+        return receipt;
+      }
+    }
+  };
+}
+
 // src/engagement/server.ts
 var count = (n) => Number.isSafeInteger(n) && n >= 0;
 var positive = (n) => count(n) && n > 0;
@@ -95,5 +190,6 @@ export {
   confirmedDays,
   dailyAppPick,
   dailyRewards,
+  marketplaceGifts,
   rewardLevel
 };

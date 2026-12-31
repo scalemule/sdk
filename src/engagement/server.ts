@@ -202,3 +202,5 @@ export function appStoreLink(
     throw new TypeError('Invalid App Store campaign');
   return root + 'apple-store/id' + appleId + '?pt=' + provider + '&ct=' + campaign + '&mt=8';
 }
+
+export * from './gifts';

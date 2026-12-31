@@ -1,5 +1,67 @@
 import { D as DailyAppPick } from '../pick-Bu1cmYx-.mjs';
 
+/** Server transport must carry both the current member session and this app's
+ * server key. Never accept a customer-supplied account, amount or recipient. */
+type GiftCommand = {
+    action: 'catalog' | 'history' | 'permissions';
+} | {
+    action: 'preview' | 'revoke' | 'accept';
+    permission: string;
+} | {
+    action: 'confirm';
+    quote: string;
+    request_key: string;
+} | {
+    action: 'status' | 'cancel';
+    quote: string;
+};
+interface GiftPack {
+    label: string;
+    source_unit: string;
+    target_unit: string;
+    cost: number;
+    quantity: number;
+}
+type GiftOffer = GiftPack & {
+    permission: string;
+};
+type GiftReceipt = GiftPack & {
+    id: string;
+    expires: string;
+    status: 'preview' | 'cancelled' | 'pending' | 'review' | 'delivered' | 'declined';
+};
+type GiftPermission = {
+    permission: string;
+    source: string;
+    destination: string;
+    side: 'source' | 'destination';
+    accepted: boolean;
+    active: boolean;
+    expires: string;
+};
+type GiftCredit = {
+    id: string;
+    label: string;
+    quantity: number;
+    target_unit: string;
+    settled_at: string;
+};
+type GiftResult = GiftReceipt | {
+    orders: GiftReceipt[];
+    received: GiftCredit[];
+} | {
+    offers: GiftOffer[];
+} | {
+    revoked: true;
+} | {
+    accepted: true;
+} | {
+    permissions: GiftPermission[];
+};
+/** Use the same request_key (the server-issued quote UUID is sufficient) on
+ * retries. A timeout must be resolved with status, never another purchase. */
+declare function marketplaceGifts(send: (path: string, body: GiftCommand) => Promise<unknown>): (input: GiftCommand) => Promise<GiftResult>;
+
 /**
  * Server-side Engagement integration. Supply an app-scoped transport returning
  * unwrapped data and throwing on failure. Never expose the transport, the
@@ -77,4 +139,4 @@ declare function appStoreLink(appleId: string, attribution?: {
     campaign: string;
 }): string;
 
-export { type DailyCommand, type DailyProgram, type RewardState, appStoreLink, confirmedDays, dailyAppPick, dailyRewards, rewardLevel };
+export { type DailyCommand, type DailyProgram, type GiftCommand, type GiftCredit, type GiftOffer, type GiftPack, type GiftPermission, type GiftReceipt, type GiftResult, type RewardState, appStoreLink, confirmedDays, dailyAppPick, dailyRewards, marketplaceGifts, rewardLevel };
